@@ -1,0 +1,1817 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Хроники Истории — Pax Sandbox</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/dist/topojson-client.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@turf/turf@6.5.0/turf.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet">
+  <style>
+    html, body {
+      margin: 0; padding: 0; width: 100vw; height: 100vh;
+      overflow: hidden; background: #07101f; color: #e6edf7;
+      font-family: 'Inter', sans-serif; user-select: none;
+    }
+    .font-serif-title { font-family: 'Playfair Display', Georgia, serif; }
+    .font-cinzel { font-family: 'Cinzel', Georgia, serif; }
+    .glass {
+      background: linear-gradient(180deg, rgba(14, 24, 39, 0.92) 0%, rgba(8, 15, 26, 0.96) 100%);
+      backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+      border: 1px solid rgba(212, 175, 55, 0.35);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+    }
+    .btn-atlas {
+      background: linear-gradient(180deg, rgba(30, 46, 68, 0.92), rgba(16, 26, 41, 0.96));
+      border: 1px solid rgba(212, 175, 55, 0.38); color: #f3e4be; transition: all 0.15s;
+    }
+    .btn-atlas:hover:not(:disabled) { border-color: #f3d785; filter: brightness(1.15); }
+    .btn-gold {
+      background: linear-gradient(180deg, #dfb84e, #a57d24);
+      border: 1px solid #fae39e; color: #09121e; font-weight: 700; transition: all 0.15s;
+    }
+    .btn-gold:hover:not(:disabled) { filter: brightness(1.08); box-shadow: 0 0 16px rgba(212,175,55,0.4); }
+    .btn-gold:disabled, .btn-atlas:disabled { opacity: 0.45; cursor: not-allowed; }
+    #world-svg { width: 100vw; height: 100vh; display: block; background: #07101f; cursor: grab; }
+    #world-svg:active { cursor: grabbing; }
+    .ocean-rect { fill: url(#ocean-grad); }
+    .graticule { fill: none; stroke: rgba(148, 176, 206, 0.08); stroke-width: 0.7px; vector-effect: non-scaling-stroke; pointer-events: none; }
+    .territory { stroke: rgba(6, 12, 22, 0.85); stroke-width: 0.6px; vector-effect: non-scaling-stroke; cursor: pointer; transition: fill 0.2s; }
+    .territory.seamless { stroke-width: 0.35px; }
+    .territory.federal { stroke: rgba(255, 245, 220, 0.34); stroke-dasharray: 2.5, 2.5; stroke-width: 0.55px; }
+    .territory.frontline { stroke: rgba(255, 105, 85, 0.72); stroke-dasharray: 3, 2; stroke-width: 0.85px; }
+    .territory.hovered { filter: brightness(1.22); stroke: #f6dc9c !important; stroke-dasharray: none !important; stroke-width: 1.25px !important; }
+    .territory.selected { filter: brightness(1.18); stroke: #ffd86b !important; stroke-dasharray: none !important; stroke-width: 1.9px !important; }
+    @keyframes pulseHit {
+      0%, 100% { filter: brightness(1); stroke: #facc15; stroke-width: 1.8px; }
+      50% { filter: brightness(1.7); stroke: #ffffff; stroke-width: 2.6px; }
+    }
+    .territory.changed { animation: pulseHit 1.2s ease-in-out 4; }
+    .gov-border { fill: none; stroke: rgba(245, 222, 155, 0.36); stroke-width: 0.65px; stroke-dasharray: 3, 2.5; vector-effect: non-scaling-stroke; pointer-events: none; }
+    .gov-label {
+      font-family: 'Inter', sans-serif; fill: rgba(248, 236, 198, 0.84); text-anchor: middle; dominant-baseline: central;
+      pointer-events: none; paint-order: stroke; stroke: rgba(7, 13, 23, 0.88); stroke-width: 1.6px; font-weight: 600;
+    }
+    .map-label {
+      font-family: 'Playfair Display', Georgia, serif; fill: rgba(248, 250, 252, 0.94); text-anchor: middle; dominant-baseline: central;
+      pointer-events: none; paint-order: stroke; stroke: rgba(7, 13, 23, 0.94); stroke-width: 2.3px; stroke-linejoin: round; font-weight: 700;
+    }
+    .hud-layer { pointer-events: none; }
+    .hud-box { pointer-events: auto; }
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
+    ::-webkit-scrollbar-track { background: rgba(8, 14, 24, 0.6); }
+    ::-webkit-scrollbar-thumb { background: #33465e; border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: #d4af37; }
+  </style>
+</head>
+<body>
+  <!-- 1. BOOT GUARD (Zero external dependencies, catches even syntax errors in main script) -->
+  <script id="boot-guard">
+    (function() {
+      function showBootErr(msg) {
+        var b = document.getElementById("boot-error-banner");
+        if (!b) {
+          b = document.createElement("div");
+          b.id = "boot-error-banner";
+          b.style.cssText = "position:fixed;top:60px;left:50%;transform:translateX(-50%);z-index:99999;max-width:90vw;background:rgba(153,27,27,0.92);color:#fee2e2;border:1px solid #f87171;border-radius:10px;padding:12px 16px;font:600 12px/1.4 monospace;box-shadow:0 10px 30px rgba(0,0,0,0.6);";
+          document.body.appendChild(b);
+        }
+        b.textContent = "Ошибка запуска: " + msg;
+      }
+      window.onerror = function(msg, src, line, col) { showBootErr(msg + " (стр. " + line + ":" + col + ")"); };
+      window.onunhandledrejection = function(e) { showBootErr(e && e.reason ? (e.reason.message || e.reason) : "Unhandled Promise"); };
+    })();
+  </script>
+
+  <!-- 2. FULLSCREEN INFINITE SVG MAP -->
+  <div id="map-viewport" class="fixed inset-0 z-0">
+    <svg id="world-svg">
+      <defs>
+        <linearGradient id="ocean-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stop-color="#060f1c" />
+          <stop offset="50%" stop-color="#0c1b2e" />
+          <stop offset="100%" stop-color="#060f1c" />
+        </linearGradient>
+      </defs>
+      <g id="map-camera"></g>
+    </svg>
+  </div>
+
+  <!-- 3. VISIBLE CENTERED LOADER (Hidden ONLY after SVG is rendered) -->
+  <div id="loader" class="fixed inset-0 z-50 bg-[#07101f]/92 backdrop-blur-sm flex flex-col items-center justify-center gap-3">
+    <div class="w-10 h-10 rounded-full border-4 border-[#d4af37]/30 border-t-[#d4af37] animate-spin"></div>
+    <div id="loader-status" class="font-serif-title text-base text-[#f0d78c] tracking-wide">1/4 Загрузка карты 1:50m…</div>
+    <div id="loader-sub" class="text-xs text-slate-400">Подготовка исторической песочницы Pax Sandbox</div>
+  </div>
+
+  <!-- HOVER TOOLTIP -->
+  <div id="tooltip" class="hidden fixed z-40 pointer-events-none glass px-3 py-2 rounded-lg text-xs max-w-xs">
+    <div id="tt-owner" class="font-serif-title font-bold text-[#f0d78c] text-sm leading-tight"></div>
+    <div id="tt-region" class="text-[11px] text-amber-200/90 mt-0.5 hidden"></div>
+    <div id="tt-meta" class="text-[11px] text-slate-300 mt-0.5"></div>
+    <div id="tt-rel" class="text-[11px] font-semibold mt-0.5 hidden"></div>
+  </div>
+
+  <!-- TOASTS -->
+  <div id="toasts" class="fixed top-16 left-1/2 -translate-x-1/2 z-50 flex flex-col gap-1.5 pointer-events-none"></div>
+
+  <!-- 4. FIXED HUD OVERLAY -->
+  <div class="hud-layer fixed inset-0 z-20 flex flex-col justify-between">
+    <!-- TOP BAR (Fixed height 52px) -->
+    <header class="hud-box glass h-[52px] px-3 flex items-center justify-between gap-2 border-x-0 border-t-0">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <div class="flex items-center gap-2 shrink-0">
+          <div class="w-7 h-7 rounded-lg bg-gradient-to-br from-[#e3be58] to-[#7d5a17] flex items-center justify-center border border-[#fae39e]/60 text-xs">🌍</div>
+          <div class="hidden sm:block leading-tight">
+            <div class="font-cinzel text-xs font-bold text-[#f0d78c] tracking-wider">PAX SANDBOX</div>
+            <div class="text-[9px] text-slate-400">Хроники Истории</div>
+          </div>
+        </div>
+        <div id="era-pills" class="flex items-center gap-1 overflow-x-auto"></div>
+      </div>
+
+      <div class="flex items-center gap-2 shrink-0">
+        <div id="top-pregame" class="flex items-center gap-2">
+          <button id="btn-continue" class="hidden btn-gold px-2.5 py-1 rounded-lg text-xs">▶ Продолжить</button>
+          <button id="btn-new-reset" class="btn-atlas px-2.5 py-1 rounded-lg text-xs">↺ Сброс</button>
+        </div>
+        <div id="top-ingame" class="hidden flex items-center gap-2.5">
+          <div class="flex items-center gap-1.5 pr-2 border-r border-slate-700/80">
+            <span id="hud-flag" class="text-sm">🏛️</span>
+            <div class="leading-tight">
+              <div id="hud-name" class="font-serif-title text-xs font-bold text-[#f0d78c] max-w-[140px] truncate">—</div>
+              <div class="text-[10px] text-amber-300 font-semibold"><span id="hud-date">—</span> • <span id="hud-turn">Ход 1</span></div>
+            </div>
+          </div>
+          <div class="hidden md:flex items-center gap-2.5 text-[11px]">
+            <span title="Стабильность">⚖️ <b id="st-stab" class="text-emerald-300">70</b></span>
+            <span title="Экономика">🏭 <b id="st-econ" class="text-amber-300">65</b></span>
+            <span title="Армия">⚔️ <b id="st-mil" class="text-red-300">70</b></span>
+            <span title="Дипломатия">👑 <b id="st-dip" class="text-sky-300">60</b></span>
+          </div>
+          <button id="btn-chronicle" class="btn-atlas px-2.5 py-1 rounded-lg text-xs">📰 Хроника</button>
+          <button id="btn-reset-game" class="btn-atlas px-2 py-1 rounded-lg text-xs" title="Новая игра">↺</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- MIDDLE FLOATING PANELS -->
+    <div class="flex-1 relative p-2.5">
+      <!-- COMPACT COLLAPSIBLE QUICK GREAT POWERS (Top-Left) -->
+      <div id="quickpick-box" class="hud-box glass rounded-xl p-2 w-60 max-w-[78vw] absolute top-2.5 left-2.5">
+        <div class="flex items-center justify-between gap-2">
+          <div id="qp-title" class="font-serif-title text-xs font-bold text-[#f0d78c] truncate">Ключевые державы</div>
+          <button id="btn-toggle-qp" class="text-[10px] text-slate-400 hover:text-[#f0d78c] px-1">▲</button>
+        </div>
+        <div id="qp-body" class="mt-1.5">
+          <div id="qp-sub" class="text-[10px] text-slate-300 leading-snug mb-1.5"></div>
+          <div id="qp-list" class="flex flex-wrap gap-1"></div>
+        </div>
+      </div>
+
+      <!-- IDEOLOGY / MODE LEGEND (Bottom-Left) -->
+      <div id="legend-box" class="hidden hud-box glass rounded-xl px-3 py-2 text-[11px] max-w-[230px] absolute bottom-2.5 left-2.5">
+        <div id="legend-title" class="text-[10px] uppercase tracking-wider text-[#f0d78c] font-bold mb-1">Легенда</div>
+        <div id="legend-items" class="space-y-1"></div>
+      </div>
+
+      <!-- RIGHT PANEL: PRE-GAME COUNTRY CARD -->
+      <div id="country-card" class="hidden hud-box glass rounded-xl p-3.5 w-80 max-w-[90vw] absolute top-2.5 right-2.5">
+        <div class="flex items-start justify-between gap-2 mb-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <div id="cc-flag" class="w-9 h-9 rounded-lg bg-[#132236] border border-[#d4af37]/50 flex items-center justify-center text-lg shrink-0">🏛️</div>
+            <div class="min-w-0">
+              <div id="cc-name" class="font-serif-title text-base font-bold text-[#f0d78c] leading-tight truncate"></div>
+              <div id="cc-status" class="text-[11px] text-slate-300 truncate"></div>
+            </div>
+          </div>
+          <button id="cc-close" class="text-slate-400 hover:text-white text-sm px-1">✕</button>
+        </div>
+        <div class="grid grid-cols-2 gap-1.5 text-[11px] bg-[#08111d] border border-slate-700/70 rounded-lg p-2 mb-2">
+          <div><span class="text-slate-400">Правитель:</span><div id="cc-ruler" class="font-semibold text-slate-100 truncate"></div></div>
+          <div><span class="text-slate-400">Идеология:</span><div id="cc-ideology" class="font-semibold text-slate-100 truncate"></div></div>
+        </div>
+        <div class="grid grid-cols-4 gap-1 text-center text-[10px] bg-[#08111d] border border-slate-700/70 rounded-lg p-1.5 mb-2">
+          <div>⚖️ <b id="cc-s1" class="text-emerald-300">70</b></div>
+          <div>🏭 <b id="cc-s2" class="text-amber-300">65</b></div>
+          <div>⚔️ <b id="cc-s3" class="text-red-300">70</b></div>
+          <div>👑 <b id="cc-s4" class="text-sky-300">60</b></div>
+        </div>
+        <p id="cc-desc" class="text-xs text-slate-300 leading-relaxed mb-2.5"></p>
+        <div id="cc-subjects" class="text-[11px] text-slate-400 mb-2.5 hidden"></div>
+        <button id="btn-start-country" class="btn-gold w-full py-2 rounded-lg text-xs flex items-center justify-center gap-1.5">
+          <span>⚔️</span> <span id="cc-start-txt">Начать игру за эту державу</span>
+        </button>
+      </div>
+
+      <!-- RIGHT PANEL: IN-GAME ORDERS & CHRONICLE -->
+      <div id="orders-card" class="hidden hud-box glass rounded-xl w-80 sm:w-96 max-w-[92vw] max-h-[calc(100vh-130px)] flex flex-col absolute top-2.5 right-2.5 overflow-hidden">
+        <div class="px-3 py-2 border-b border-[#d4af37]/30 bg-[#09121e]/80 flex items-center justify-between">
+          <span class="text-xs font-semibold text-[#f0d78c] uppercase tracking-wider">📜 Приказы лидера</span>
+          <select id="turn-step" class="bg-[#0e1928] border border-slate-700 rounded px-1.5 py-0.5 text-[11px] text-slate-200 outline-none">
+            <option value="1">1 мес.</option>
+            <option value="3" selected>3 мес.</option>
+            <option value="6">6 мес.</option>
+            <option value="12">1 год</option>
+          </select>
+        </div>
+        <div class="p-3 space-y-2 overflow-y-auto">
+          <div id="selected-target-bar" class="hidden bg-[#0a1422] border border-slate-700/80 rounded-lg p-2 text-[11px] flex items-center justify-between gap-2">
+            <span id="target-name" class="font-semibold text-[#f0d78c] truncate"></span>
+            <div class="flex gap-1 shrink-0">
+              <button id="t-ally" class="px-1.5 py-0.5 rounded bg-blue-950 border border-blue-700/60 text-blue-200">🤝</button>
+              <button id="t-war" class="px-1.5 py-0.5 rounded bg-red-950 border border-red-700/60 text-red-200">⚔️</button>
+              <button id="t-switch" class="px-1.5 py-0.5 rounded bg-amber-950 border border-amber-700/60 text-amber-200" title="Переключиться">👑</button>
+            </div>
+          </div>
+          <textarea id="order-input" rows="3" placeholder="Введите текстовый приказ: реформы, дипломатия, наступление, аннексия..."
+            class="w-full bg-[#060f1a] border border-slate-700 focus:border-[#d4af37] rounded-lg p-2 text-xs text-slate-100 outline-none resize-none select-text"></textarea>
+          <div id="order-templates" class="flex flex-wrap gap-1"></div>
+          <button id="btn-exec-turn" class="btn-gold w-full py-2 rounded-lg text-xs flex items-center justify-center gap-2">
+            <span id="exec-txt">⚔️ Исполнить ход (Ctrl+Enter)</span>
+            <span id="exec-spin" class="hidden w-3.5 h-3.5 border-2 border-[#09121e]/30 border-t-[#09121e] rounded-full animate-spin"></span>
+          </button>
+          <div class="pt-2 border-t border-slate-800">
+            <div class="text-[10px] uppercase tracking-wider text-[#d4af37] font-bold mb-1.5">Вестник Эпохи</div>
+            <div id="mini-chronicle" class="space-y-2 max-h-48 overflow-y-auto pr-1 text-xs select-text"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ZOOM BUTTONS (Bottom-Right) -->
+      <div class="hud-box flex flex-col gap-1 absolute bottom-2.5 right-2.5">
+        <button id="btn-zin" class="btn-atlas w-8 h-8 rounded-lg font-bold text-sm" title="Приблизить">+</button>
+        <button id="btn-zout" class="btn-atlas w-8 h-8 rounded-lg font-bold text-sm" title="Отдалить">−</button>
+        <button id="btn-zrst" class="btn-atlas w-8 h-8 rounded-lg text-xs" title="Сброс камеры">↺</button>
+      </div>
+    </div>
+
+    <!-- BOTTOM MAP MODE BAR -->
+    <div class="pb-2.5 px-2 flex justify-center">
+      <div class="hud-box glass rounded-xl p-1 flex items-center gap-1 flex-wrap justify-center">
+        <button data-mode="political" class="mode-btn px-2.5 py-1 rounded-lg text-[11px] font-bold bg-[#d4af37] text-[#09121e]">Политический</button>
+        <button data-mode="empire" class="mode-btn px-2.5 py-1 rounded-lg text-[11px] font-medium text-slate-300 hover:text-white">Империи / Блоки</button>
+        <button data-mode="diplomatic" class="mode-btn px-2.5 py-1 rounded-lg text-[11px] font-medium text-slate-300 hover:text-white">Дипломатия</button>
+        <button data-mode="ideology" class="mode-btn px-2.5 py-1 rounded-lg text-[11px] font-medium text-slate-300 hover:text-white">Идеология</button>
+        <span class="w-px h-4 bg-slate-700 mx-0.5 hidden sm:inline-block"></span>
+        <button id="btn-govs" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-950/75 border border-[#d4af37]/60 text-[#f0d78c]">Губернии / Регионы</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- FULL CHRONICLE MODAL -->
+  <div id="chronicle-modal" class="hidden fixed inset-0 z-40 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass rounded-xl max-w-2xl w-full max-h-[84vh] flex flex-col overflow-hidden border-t-4 border-t-[#d4af37]">
+      <div class="px-4 py-3 border-b border-[#d4af37]/30 flex items-center justify-between bg-[#0a1320]">
+        <div>
+          <div class="text-[10px] uppercase tracking-[0.2em] text-[#d4af37]">Вестник Эпохи</div>
+          <h2 class="font-serif-title text-lg font-bold text-slate-100">Хроника альтернативной истории</h2>
+        </div>
+        <button id="btn-close-chron" class="btn-atlas px-3 py-1 rounded-lg text-xs">Закрыть ✕</button>
+      </div>
+      <div id="chronicle-full" class="p-4 overflow-y-auto space-y-3 select-text"></div>
+    </div>
+  </div>
+
+  <!-- 5. CLEAN MAIN APPLICATION SCRIPT -->
+  <script id="app-main">
+    (function() {
+      "use strict";
+
+      /* ================= CONSTANTS & FLAT MILLER PROJECTION ================= */
+      const MAP_W = 2000;
+      const MAP_H = 1150;
+      const Y_MAX = 2.303412543376391; // Miller at ~82°
+      const STORAGE_KEY = "pax_sandbox_v7_save";
+      const MONTHS = ["Январь","Февраль","Март","Апрель","Май","Июнь","Июль","Август","Сентябрь","Октябрь","Ноябрь","Декабрь"];
+
+      const IDEOLOGY_META = {
+        democracy:     { label: "Демократия", color: "#2563eb" },
+        authoritarian: { label: "Авторитаризм / Монархия", color: "#ca8a04" },
+        communist:     { label: "Коммунизм", color: "#dc2626" },
+        fascist:       { label: "Фашизм / Милитаризм", color: "#7c2d12" },
+        theocracy:     { label: "Теократия / Мятежники", color: "#7e22ce" }
+      };
+
+      function projectPoint(lon, lat) {
+        const clamped = Math.max(-80, Math.min(82, lat));
+        const x = ((lon + 180) / 360) * MAP_W;
+        const rad = clamped * Math.PI / 180;
+        const yMiller = 1.25 * Math.log(Math.tan(Math.PI / 4 + 0.4 * rad));
+        const y = (0.5 - yMiller / (2 * Y_MAX)) * MAP_H;
+        return [x, y];
+      }
+
+      function invertPoint(x, y) {
+        const lon = (x / MAP_W) * 360 - 180;
+        const yMiller = (0.5 - y / MAP_H) * (2 * Y_MAX);
+        const rad = 2.5 * Math.atan(Math.exp(0.8 * yMiller)) - 0.625 * Math.PI;
+        const lat = Math.max(-80, Math.min(82, rad * 180 / Math.PI));
+        return [lon, lat];
+      }
+
+      function geoToSvgPath(geom) {
+        if (!geom || !geom.coordinates) return "";
+        const renderRing = (ring) => {
+          if (!Array.isArray(ring) || ring.length < 3) return "";
+          let d = "";
+          let prevLon = ring[0][0];
+          const [x0, y0] = projectPoint(prevLon, ring[0][1]);
+          d += "M" + x0.toFixed(1) + "," + y0.toFixed(1);
+          for (let i = 1; i < ring.length; i++) {
+            let lon = ring[i][0];
+            while (lon - prevLon > 180) lon -= 360;
+            while (lon - prevLon < -180) lon += 360;
+            prevLon = lon;
+            const [x, y] = projectPoint(lon, ring[i][1]);
+            d += "L" + x.toFixed(1) + "," + y.toFixed(1);
+          }
+          return d + "Z";
+        };
+        if (geom.type === "Polygon") return geom.coordinates.map(renderRing).join("");
+        if (geom.type === "MultiPolygon") {
+          let out = "";
+          for (const poly of geom.coordinates) {
+            for (const ring of poly) out += renderRing(ring);
+          }
+          return out;
+        }
+        return "";
+      }
+
+      function buildGraticule() {
+        let d = "";
+        for (let lon = -180; lon <= 180; lon += 30) {
+          const [x1, y1] = projectPoint(lon, 82);
+          const [x2, y2] = projectPoint(lon, -80);
+          d += `M${x1.toFixed(1)},${y1.toFixed(1)}L${x2.toFixed(1)},${y2.toFixed(1)}`;
+        }
+        for (let lat = -60; lat <= 75; lat += 30) {
+          const [x1, y1] = projectPoint(-180, lat);
+          const [x2, y2] = projectPoint(180, lat);
+          d += `M${x1.toFixed(1)},${y1.toFixed(1)}L${x2.toFixed(1)},${y2.toFixed(1)}`;
+        }
+        return d;
+      }
+
+      /* ================= 18 HISTORICAL RUSSIAN GOVERNORATES (1914) ================= */
+      const RUS_GOVS_1914 = [
+        { id: "g_fin", name: "Великое княжество Финляндское", c: [26.0, 62.8], r: [[19.0,59.5],[30.5,59.8],[31.8,63.2],[30.0,68.0],[31.5,70.8],[19.0,70.8],[19.0,59.5]] },
+        { id: "g_pol", name: "Привислинский край (Царство Польское)", c: [21.0, 52.1], r: [[17.5,50.0],[23.9,50.3],[23.9,53.9],[22.7,54.5],[18.0,54.5],[17.5,50.0]] },
+        { id: "g_bal", name: "Остзейские губернии", c: [25.2, 57.6], r: [[20.5,55.6],[28.2,55.8],[28.2,59.8],[20.5,59.8],[20.5,55.6]] },
+        { id: "g_nw",  name: "Северо-Западный край", c: [27.5, 53.6], r: [[23.2,51.6],[32.2,51.6],[32.2,56.0],[23.2,56.0],[23.2,51.6]] },
+        { id: "g_mal", name: "Малороссийские губернии", c: [32.2, 50.0], r: [[23.8,48.2],[38.5,48.2],[38.5,52.0],[23.8,52.0],[23.8,48.2]] },
+        { id: "g_nov", name: "Новороссия и Бессарабия", c: [33.5, 46.8], r: [[27.5,44.0],[39.5,44.5],[39.5,48.2],[27.5,48.2],[27.5,44.0]] },
+        { id: "g_spb", name: "Санкт-Петербургская и Северные губернии", c: [39.5, 62.5], r: [[28.2,58.2],[58.0,58.2],[64.0,73.0],[30.0,73.0],[28.2,58.2]] },
+        { id: "g_msk", name: "Московская и Центральные губернии", c: [38.0, 55.0], r: [[32.2,52.0],[43.8,52.0],[43.8,58.2],[32.2,58.2],[32.2,52.0]] },
+        { id: "g_vol", name: "Поволжье", c: [46.8, 52.8], r: [[43.8,46.0],[53.0,47.0],[53.0,58.2],[43.8,58.2],[43.8,46.0]] },
+        { id: "g_url", name: "Уральские губернии", c: [57.8, 56.5], r: [[53.0,50.5],[64.5,50.5],[64.5,63.0],[53.0,63.0],[53.0,50.5]] },
+        { id: "g_cau", name: "Кавказское наместничество", c: [44.5, 42.4], r: [[36.5,38.0],[51.0,38.0],[51.0,46.5],[36.5,46.5],[36.5,38.0]] },
+        { id: "g_stp", name: "Степной край", c: [67.0, 49.5], r: [[48.0,44.8],[87.0,44.8],[87.0,54.5],[64.5,54.5],[64.5,50.5],[53.0,50.5],[48.0,44.8]] },
+        { id: "g_trk", name: "Туркестанский край", c: [64.5, 41.2], r: [[51.0,35.0],[81.0,35.0],[81.0,44.8],[51.0,44.8],[51.0,35.0]] },
+        { id: "g_wsb", name: "Западная Сибирь", c: [75.5, 60.0], r: [[64.5,51.0],[88.5,51.0],[88.5,75.0],[64.5,75.0],[64.5,51.0]] },
+        { id: "g_irk", name: "Енисейская и Иркутская губернии", c: [99.0, 60.5], r: [[88.5,50.0],[112.0,50.0],[112.0,78.0],[88.5,78.0],[88.5,50.0]] },
+        { id: "g_yak", name: "Якутская область", c: [126.0, 64.5], r: [[112.0,56.0],[146.0,56.0],[146.0,78.0],[112.0,78.0],[112.0,56.0]] },
+        { id: "g_pri", name: "Забайкалье и Приамурский край", c: [128.0, 51.5], r: [[112.0,42.0],[146.0,42.0],[146.0,56.0],[112.0,56.0],[112.0,42.0]] },
+        { id: "g_kam", name: "Камчатская область", c: [162.0, 62.0], r: [[146.0,50.0],[180.0,50.0],[180.0,78.0],[146.0,78.0],[146.0,50.0]] }
+      ];
+
+      /* ================= SCENARIOS (6 ERAS) ================= */
+      const SCENARIOS = [
+        {
+          id: "1914", label: "1914", year: 1914, month: 5,
+          title: "1914 — Канун Великой войны",
+          sub: "Июнь 1914: Российская (с 18 губерниями), Германская, Австро-Венгерская, Османская, Британская империи, Тибет, Урянхайский край, колониальная Африка и разделённая Новая Гвинея.",
+          quick: ["russian_empire","german_empire","austria_hungary","uk","france","ottoman_empire","usa","china","japan"],
+          alliances: [["russian_empire","france"],["uk","france"],["german_empire","austria_hungary"]],
+          wars: [],
+          introH: "Июнь 1914: Европа на пороге Великой войны",
+          introT: "Великие империи завершают мобилизацию. Сараевский кризис готов взорвать континент — одно ваше решение изменит судьбу XX века."
+        },
+        {
+          id: "1936", label: "1936", year: 1936, month: 0,
+          title: "1936 — Накануне бури",
+          sub: "Январь 1936: Третий Рейх, СССР, Танну-Тува, чистые лозаннские границы Турции и Ближнего Востока, 10 китайских варлордов.",
+          quick: ["ussr","germany","uk","france","usa","italy","japan","poland","china_kmt","china_ccp"],
+          alliances: [["uk","france"],["ussr","tuva"],["ussr","mongolia"]],
+          wars: [],
+          introH: "Январь 1936: Тени грядущей бури",
+          introT: "Версальский порядок рушится, Китай расколот между Гоминьданом, КПК и кликами варлордов."
+        },
+        {
+          id: "1960", label: "1960", year: 1960, month: 0,
+          title: "1960 — Год Африки и Холодная война",
+          sub: "Январь 1960: СССР против США, разделённые Германия и Вьетнам, ОАР, деколонизация Африки.",
+          quick: ["ussr","usa","china","uk","france","west_germany","east_germany","india","yugoslavia"],
+          alliances: [["usa","uk"],["usa","france"],["usa","west_germany"],["ussr","poland"],["ussr","east_germany"]],
+          wars: [],
+          introH: "1960: Железный занавес и «Год Африки»",
+          introT: "Колониальные империи распадаются, а две сверхдержавы ведут глобальное противостояние."
+        },
+        {
+          id: "1990", label: "1990", year: 1990, month: 2,
+          title: "1990 — Кризис СССР",
+          sub: "Март 1990: Все 15 союзных республик (включая БССР) в составе СССР, разделённая Германия, Чехословакия и Югославия.",
+          quick: ["ussr_1990","usa","china","west_germany","east_germany","yugoslavia","japan"],
+          alliances: [["usa","uk"],["usa","france"],["ussr_1990","east_germany"]],
+          wars: [],
+          introH: "Март 1990: Последний рубеж СССР",
+          introT: "В Москве идёт борьба за сохранение единого государства. Сможете ли вы удержать Союз?"
+        },
+        {
+          id: "1994", label: "1994", year: 1994, month: 0,
+          title: "1994 — Постсоветский мир",
+          sub: "Январь 1994: 15 независимых постсоветских республик, объединённая Германия, новый миропорядок.",
+          quick: ["russia","usa","china","germany","ukraine","kazakhstan","uk","france"],
+          alliances: [["usa","uk"],["usa","france"],["usa","germany"]],
+          wars: [],
+          introH: "1994: Мир после Холодной войны",
+          introT: "Старые блоки рухнули, Евразия обрела новые границы."
+        },
+        {
+          id: "2026", label: "2026 де-факто", year: 2026, month: 11,
+          title: "2026 — Де-факто карта мира",
+          sub: "Декабрь 2026: РФ/Украина, 3-сторонний Кашмир, гражданские войны в Мьянме, Судане, Сирии, Йемене, Ливии, Сомали и Западной Сахаре.",
+          quick: ["russia","usa","china","ukraine","india","pakistan","myanmar_junta","sudan_saf","syria_gov","turkey"],
+          alliances: [["usa","uk"],["usa","france"],["russia","belarus"]],
+          wars: [["russia","ukraine"],["myanmar_junta","myanmar_resist"],["myanmar_junta","myanmar_arakan"],["sudan_saf","sudan_rsf"],["yemen_houthi","yemen_gov"],["somalia_gov","somalia_shabaab"]],
+          introH: "Декабрь 2026: Карта реального контроля",
+          introT: "Многополярный мир охвачен локальными конфликтами и технологической гонкой."
+        }
+      ];
+
+      /* ================= ISO -> BASE NAMES (RUSSIAN) ================= */
+      const ISO_BASE = {
+        "004":["afghanistan","Афганистан"],"008":["albania","Албания"],"012":["algeria","Алжир"],"020":["andorra","Андорра"],
+        "024":["angola","Ангола"],"032":["argentina","Аргентина"],"051":["armenia","Армения"],"036":["australia","Австралия"],
+        "040":["austria","Австрия"],"031":["azerbaijan","Азербайджан"],"044":["bahamas","Багамы"],"048":["bahrain","Бахрейн"],
+        "050":["bangladesh","Бангладеш"],"112":["belarus","Беларусь"],"056":["belgium","Бельгия"],"084":["belize","Белиз"],
+        "204":["benin","Бенин"],"064":["bhutan","Бутан"],"068":["bolivia","Боливия"],"070":["bosnia","Босния и Герцеговина"],
+        "072":["botswana","Ботсвана"],"076":["brazil","Бразилия"],"096":["brunei","Бруней"],"100":["bulgaria","Болгария"],
+        "854":["burkina_faso","Буркина-Фасо"],"108":["burundi","Бурунди"],"116":["cambodia","Камбоджа"],"120":["cameroon","Камерун"],
+        "124":["canada","Канада"],"140":["car","ЦАР"],"148":["chad","Чад"],"152":["chile","Чили"],"156":["china","Китай"],
+        "170":["colombia","Колумбия"],"178":["congo","Республика Конго"],"180":["dr_congo","ДР Конго"],"188":["costa_rica","Коста-Рика"],
+        "384":["ivory_coast","Кот-д'Ивуар"],"191":["croatia","Хорватия"],"192":["cuba","Куба"],"196":["cyprus","Кипр"],
+        "203":["czechia","Чехия"],"208":["denmark","Дания"],"262":["djibouti","Джибути"],"214":["dominican_rep","Доминикана"],
+        "218":["ecuador","Эквадор"],"818":["egypt","Египет"],"222":["el_salvador","Сальвадор"],"226":["eq_guinea","Экв. Гвинея"],
+        "232":["eritrea","Эритрея"],"233":["estonia","Эстония"],"748":["eswatini","Эсватини"],"231":["ethiopia","Эфиопия"],
+        "238":["falklands","Фолкленды"],"234":["faroe","Фареры"],"242":["fiji","Фиджи"],"246":["finland","Финляндия"],
+        "250":["france","Франция"],"254":["fr_guiana","Французская Гвиана"],"266":["gabon","Габон"],"270":["gambia","Гамбия"],
+        "268":["georgia","Грузия"],"276":["germany","Германия"],"288":["ghana","Гана"],"300":["greece","Греция"],
+        "304":["greenland","Гренландия"],"320":["guatemala","Гватемала"],"324":["guinea","Гвинея"],"624":["guinea_bissau","Гвинея-Бисау"],
+        "328":["guyana","Гайана"],"332":["haiti","Гаити"],"340":["honduras","Гондурас"],"348":["hungary","Венгрия"],
+        "352":["iceland","Исландия"],"356":["india","Индия"],"360":["indonesia","Индонезия"],"364":["iran","Иран"],
+        "368":["iraq","Ирак"],"372":["ireland","Ирландия"],"376":["israel","Израиль"],"380":["italy","Италия"],
+        "388":["jamaica","Ямайка"],"392":["japan","Япония"],"400":["jordan","Иордания"],"398":["kazakhstan","Казахстан"],
+        "404":["kenya","Кения"],"414":["kuwait","Кувейт"],"417":["kyrgyzstan","Киргизия"],"418":["laos","Лаос"],
+        "428":["latvia","Латвия"],"422":["lebanon","Ливан"],"426":["lesotho","Лесото"],"430":["liberia","Либерия"],
+        "434":["libya","Ливия"],"438":["liechtenstein","Лихтенштейн"],"440":["lithuania","Литва"],"442":["luxembourg","Люксембург"],
+        "450":["madagascar","Мадагаскар"],"454":["malawi","Малави"],"458":["malaysia","Малайзия"],"470":["malta","Мальта"],
+        "466":["mali","Мали"],"478":["mauritania","Мавритания"],"484":["mexico","Мексика"],"492":["monaco","Монако"],
+        "498":["moldova","Молдова"],"496":["mongolia","Монголия"],"499":["montenegro","Черногория"],"504":["morocco","Марокко"],
+        "508":["mozambique","Мозамбик"],"104":["myanmar","Мьянма"],"516":["namibia","Намибия"],"524":["nepal","Непал"],
+        "528":["netherlands","Нидерланды"],"540":["new_caledonia","Новая Каледония"],"554":["new_zealand","Новая Зеландия"],
+        "558":["nicaragua","Никарагуа"],"562":["niger","Нигер"],"566":["nigeria","Нигерия"],"408":["north_korea","КНДР"],
+        "807":["macedonia","Сев. Македония"],"578":["norway","Норвегия"],"512":["oman","Оман"],"586":["pakistan","Пакистан"],
+        "275":["palestine","Палестина"],"591":["panama","Панама"],"598":["png","Папуа — Новая Гвинея"],"600":["paraguay","Парагвай"],
+        "604":["peru","Перу"],"608":["philippines","Филиппины"],"616":["poland","Польша"],"620":["portugal","Португалия"],
+        "630":["puerto_rico","Пуэрто-Рико"],"634":["qatar","Катар"],"642":["romania","Румыния"],"643":["russia","Россия"],
+        "646":["rwanda","Руанда"],"674":["san_marino","Сан-Марино"],"682":["saudi_arabia","Саудовская Аравия"],"686":["senegal","Сенегал"],
+        "688":["serbia","Сербия"],"694":["sierra_leone","Сьерра-Леоне"],"702":["singapore","Сингапур"],"703":["slovakia","Словакия"],
+        "705":["slovenia","Словения"],"090":["solomon_islands","Соломоновы О-ва"],"706":["somalia","Сомали"],"710":["south_africa","ЮАР"],
+        "410":["south_korea","Южная Корея"],"728":["south_sudan","Южный Судан"],"724":["spain","Испания"],"144":["sri_lanka","Шри-Ланка"],
+        "729":["sudan","Судан"],"740":["suriname","Суринам"],"752":["sweden","Швеция"],"756":["switzerland","Швейцария"],
+        "760":["syria","Сирия"],"158":["taiwan","Тайвань"],"762":["tajikistan","Таджикистан"],"834":["tanzania","Танзания"],
+        "764":["thailand","Таиланд"],"626":["timor_leste","Вост. Тимор"],"768":["togo","Того"],"780":["trinidad","Тринидад и Тобаго"],
+        "788":["tunisia","Тунис"],"792":["turkey","Турция"],"795":["turkmenistan","Туркменистан"],"800":["uganda","Уганда"],
+        "804":["ukraine","Украина"],"784":["uae","ОАЭ"],"826":["uk","Великобритания"],"840":["usa","США"],
+        "858":["uruguay","Уругвай"],"860":["uzbekistan","Узбекистан"],"336":["vatican","Ватикан"],"548":["vanuatu","Вануату"],
+        "862":["venezuela","Венесуэла"],"704":["vietnam","Вьетнам"],"732":["western_sahara","Западная Сахара"],
+        "887":["yemen","Йемен"],"894":["zambia","Замбия"],"716":["zimbabwe","Зимбабве"]
+      };
+
+      const NAME_FALLBACK = {
+        "kosovo":["kosovo","Косово"],"somaliland":["somaliland","Сомалиленд"],"n. cyprus":["n_cyprus","Северный Кипр"],
+        "northern cyprus":["n_cyprus","Северный Кипр"],"w. sahara":["western_sahara","Западная Сахара"],
+        "western sahara":["western_sahara","Западная Сахара"],"taiwan":["taiwan","Тайвань"],
+        "andorra":["andorra","Андорра"],"liechtenstein":["liechtenstein","Лихтенштейн"],"san marino":["san_marino","Сан-Марино"],
+        "monaco":["monaco","Монако"],"malta":["malta","Мальта"],"vatican":["vatican","Ватикан"]
+      };
+
+      const LABEL_ANCHORS = {
+        usa:[-98.5,39.2], russia:[90,61.5], russian_empire:[66,57.5], ussr:[68,58.5], ussr_1990:[68,58.5],
+        canada:[-104,56.5], france:[2.2,46.6], uk:[-2.3,54], norway:[9.5,61.5], sweden:[15.5,62], japan:[138.2,36.3],
+        italy:[12.5,42.8], turkey:[35.2,39], ottoman_empire:[36,38.5], china:[109.5,33.5], tibet:[88.5,31.4],
+        tuva:[94.5,51.8], nejd:[45.8,23.5], jabal_shammar:[41.5,27.6], aden:[48.2,15.2], ukraine:[31.2,49],
+        china_kmt:[112.5,30.2], china_ccp:[109.2,36.2], china_shanxi:[112.5,37.8], china_xibei:[98.5,36.2],
+        china_guangxi:[110.5,23.4], china_yunnan:[101.5,25], china_sinkiang:[85,41.2], china_tibet:[88.5,31.5],
+        china_manchukuo:[126.5,45.5], china_mengkukuo:[113.5,42.8], spanish_sahara:[-13.5,24.2], french_morocco:[-6.5,32]
+      };
+
+      const STATE_COLORS = {
+        russian_empire:"#1b6b46", ussr:"#a82020", ussr_1990:"#a82020", russia:"#1e6b4c",
+        german_empire:"#4d576b", germany:"#4c566a", west_germany:"#3b6b9a", east_germany:"#8c2f3c",
+        austria_hungary:"#c99235", ottoman_empire:"#b85c27", turkey:"#c05621",
+        uk:"#d64550", france:"#3568c9", usa:"#2b6cb0", italy:"#2e8b57", japan:"#d93838",
+        china:"#c99726", poland:"#c84b82", spain:"#d4a62a", portugal:"#2a7b50",
+        netherlands:"#d97724", belgium:"#b89c2e", sweden:"#3b82c4", norway:"#9c3333",
+        finland:"#7ba3c7", denmark:"#b53636", brazil:"#2c8249", india:"#d96b27",
+        pakistan:"#2d8659", canada:"#d96b6b", australia:"#d9786b", mexico:"#367d4f",
+        argentina:"#5b9bd5", iraq:"#8c6d3b", saudi_arabia:"#2c8a56", ukraine:"#c9a227",
+        czechoslovakia:"#3b82b8", yugoslavia:"#4d64a8", tuva:"#2d8a7a",
+        nejd:"#2c8a56", jabal_shammar:"#8f5a38", tibet:"#3b4fa8",
+        china_kmt:"#d9923b", china_ccp:"#cc2424", china_shanxi:"#8c8248", china_xibei:"#cfa85b",
+        china_guangxi:"#2d8a8a", china_yunnan:"#8a5a9e", china_sinkiang:"#a85d3c",
+        china_tibet:"#3b4fa8", china_manchukuo:"#d9786b", china_mengkukuo:"#d49a79",
+        myanmar_junta:"#7c3f2c", myanmar_arakan:"#d97706", myanmar_resist:"#16a34a",
+        sudan_saf:"#2b6cb0", sudan_rsf:"#c2410c", syria_gov:"#2e8b57", syria_sdf:"#eab308",
+        yemen_houthi:"#b91c1c", yemen_gov:"#3b82f6", libya_gnu:"#2563eb", libya_lna:"#9333ea",
+        somaliland:"#15803d", somalia_shabaab:"#1f2937", somalia_gov:"#3b82f6", sahara_sadr:"#d97706"
+      };
+
+      const FLAVOR = {
+        "1914": {
+          russian_empire:{ ruler:"Николай II", flag:"👑", desc:"Великая империя от Варшавы и Гельсингфорса до Владивостока с 18 историческими губерниями." },
+          german_empire:{ ruler:"Вильгельм II", flag:"🦅", desc:"Сильнейшая армия и индустрия Европы. Колонии в Африке и на Новой Гвинее." },
+          austria_hungary:{ ruler:"Франц Иосиф I", flag:"👑", desc:"Дуалистическая монархия в центре Европы на пороге балканского кризиса." },
+          ottoman_empire:{ ruler:"Мехмед V / Энвер-паша", flag:"🌙", desc:"Империя от Анатолии до Месопотамии и Хиджаза." },
+          tuva:{ ruler:"Урянхайский край", flag:"🏔️", desc:"Протекторат Российской империи (утверждён 17 апреля 1914 года)." },
+          tibet:{ ruler:"Далай-лама XIII", flag:"🏔️", desc:"Де-факто независимый Внешний Тибет по итогам Симлской конференции 1914 года." }
+        },
+        "1936": {
+          ussr:{ ruler:"Иосиф Сталин", flag:"🚩", desc:"Индустриализация и перевооружение РККА накануне мировой войны." },
+          germany:{ ruler:"Адольф Гитлер", flag:"⚔️", desc:"Ремилитаризация и курс на пересмотр Версальского договора." },
+          china_kmt:{ ruler:"Чан Кайши", flag:"☀️", desc:"Центральное правительство в Нанкине." },
+          china_ccp:{ ruler:"Мао Цзэдун", flag:"🚩", desc:"База КПК в Яньани после Великого похода." }
+        },
+        "1990": {
+          ussr_1990:{ ruler:"Михаил Горбачёв", flag:"🚩", desc:"Март 1990: Все 15 союзных республик ещё едины, но дефицит и сепаратизм угрожают распадом." }
+        }
+      };
+
+      /* ================= SAFE GEOMETRY HELPERS (NEVER TOUCHES CHUKOTKA/ARCTIC) ================= */
+      function ringBBox(ring) {
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (const p of ring) {
+          if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0];
+          if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1];
+        }
+        return [x0, y0, x1, y1];
+      }
+
+      function boxesHit(a, b) {
+        return !(a[2] < b[0] || a[0] > b[2] || a[3] < b[1] || a[1] > b[3]);
+      }
+
+      function ringAreaDeg2(ring) {
+        let a = 0;
+        for (let i = 0, n = ring.length - 1; i < n; i++) {
+          a += ring[i][0] * ring[i + 1][1] - ring[i + 1][0] * ring[i][1];
+        }
+        return Math.abs(a) * 0.5;
+      }
+
+      function explodePolys(feat) {
+        if (!feat || !feat.geometry) return [];
+        const g = feat.geometry;
+        if (g.type === "Polygon") return [turf.polygon(g.coordinates)];
+        if (g.type === "MultiPolygon") return g.coordinates.map(c => turf.polygon(c));
+        return [];
+      }
+
+      function combinePolys(polys) {
+        const coords = [];
+        for (const p of polys) {
+          if (!p || !p.geometry) continue;
+          if (p.geometry.type === "Polygon") coords.push(p.geometry.coordinates);
+          else if (p.geometry.type === "MultiPolygon") coords.push(...p.geometry.coordinates);
+        }
+        if (!coords.length) return null;
+        return {
+          type: "Feature", properties: {},
+          geometry: coords.length === 1 ? { type: "Polygon", coordinates: coords[0] } : { type: "MultiPolygon", coordinates: coords }
+        };
+      }
+
+      function cleanSlivers(feat, minDeg2 = 0.015) {
+        if (!feat || !feat.geometry) return feat;
+        const polys = explodePolys(feat);
+        if (polys.length <= 1) return feat; // Never delete the only polygon (preserves microstates)
+        const kept = polys.filter(p => ringAreaDeg2(p.geometry.coordinates[0]) >= minDeg2);
+        return kept.length ? combinePolys(kept) : feat;
+      }
+
+      function maskToFeat(m) {
+        return Array.isArray(m) ? turf.polygon([m]) : m;
+      }
+
+      function safeClip(baseFeat, mask, strip = false) {
+        if (!baseFeat || !mask) return null;
+        try {
+          const mf = maskToFeat(mask);
+          const mBox = ringBBox(mf.geometry.coordinates[0]);
+          const out = [];
+          for (const sp of explodePolys(baseFeat)) {
+            const sb = ringBBox(sp.geometry.coordinates[0]);
+            if (sb[0] <= -170 || !boxesHit(sb, mBox)) continue;
+            try {
+              const inter = turf.intersect(sp, mf);
+              if (inter) out.push(inter);
+            } catch (e) {}
+          }
+          const res = combinePolys(out);
+          return strip ? cleanSlivers(res) : res;
+        } catch (e) { return null; }
+      }
+
+      function safeSubtract(baseFeat, mask, strip = false) {
+        if (!baseFeat || !mask) return baseFeat;
+        try {
+          const mf = maskToFeat(mask);
+          const mBox = ringBBox(mf.geometry.coordinates[0]);
+          const out = [];
+          for (const sp of explodePolys(baseFeat)) {
+            const sb = ringBBox(sp.geometry.coordinates[0]);
+            if (sb[0] <= -170 || !boxesHit(sb, mBox)) {
+              out.push(sp);
+              continue;
+            }
+            try {
+              const diff = turf.difference(sp, mf);
+              if (diff) out.push(diff);
+            } catch (e) { out.push(sp); }
+          }
+          const res = combinePolys(out);
+          return strip ? cleanSlivers(res) : res;
+        } catch (e) { return baseFeat; }
+      }
+
+      function safeUnion(featA, featB) {
+        if (!featA) return featB;
+        if (!featB) return featA;
+        try {
+          const polysA = explodePolys(featA);
+          const polysB = explodePolys(featB);
+          let bBox = [Infinity, Infinity, -Infinity, -Infinity];
+          for (const pb of polysB) {
+            const b = ringBBox(pb.geometry.coordinates[0]);
+            bBox = [Math.min(bBox[0], b[0]), Math.min(bBox[1], b[1]), Math.max(bBox[2], b[2]), Math.max(bBox[3], b[3])];
+          }
+          const padB = [bBox[0] - 0.3, bBox[1] - 0.3, bBox[2] + 0.3, bBox[3] + 0.3];
+          const untouched = [], toMerge = [];
+          for (const pa of polysA) {
+            const sb = ringBBox(pa.geometry.coordinates[0]);
+            if (sb[0] <= -170 || !boxesHit(sb, padB)) untouched.push(pa);
+            else toMerge.push(pa);
+          }
+          if (!toMerge.length) return combinePolys([...untouched, ...polysB]);
+          let merged = combinePolys(toMerge);
+          for (const pb of polysB) {
+            try {
+              const u = turf.union(merged, pb);
+              merged = u && u.geometry ? u : combinePolys([...explodePolys(merged), pb]);
+            } catch (e) {
+              merged = combinePolys([...explodePolys(merged), pb]);
+            }
+          }
+          return combinePolys([...untouched, ...explodePolys(merged)]);
+        } catch (e) {
+          return combinePolys([...explodePolys(featA), ...explodePolys(featB)]);
+        }
+      }
+
+      function stripHolesInBBox(feat, minLon, maxLon, minLat, maxLat) {
+        if (!feat || !feat.geometry) return feat;
+        const filterPoly = (rings) => [rings[0], ...rings.slice(1).filter(r => {
+          const b = ringBBox(r);
+          return !boxesHit(b, [minLon, minLat, maxLon, maxLat]);
+        })];
+        const g = feat.geometry;
+        if (g.type === "Polygon") return { type: "Feature", properties: {}, geometry: { type: "Polygon", coordinates: filterPoly(g.coordinates) } };
+        if (g.type === "MultiPolygon") return { type: "Feature", properties: {}, geometry: { type: "MultiPolygon", coordinates: g.coordinates.map(filterPoly) } };
+        return feat;
+      }
+
+      /* ================= ORGANIC HISTORICAL MASKS ================= */
+      const MASKS = {
+        // 1914 Europe
+        northSchleswig1914: [[8.0,55.35],[10.3,55.35],[10.3,54.75],[8.0,54.75],[8.0,55.35]],
+        alsaceLorraine1914: [[5.85,49.55],[6.05,49.12],[6.45,48.80],[6.95,48.45],[7.10,48.05],[7.02,47.52],[7.65,47.50],[8.40,49.05],[7.60,49.60],[5.85,49.55]],
+        gerEast1914: [[13.5,56.1],[21.2,56.1],[21.4,55.4],[22.9,54.4],[22.7,53.6],[21.3,53.2],[19.5,53.1],[18.7,52.8],[17.8,51.8],[18.5,50.8],[19.16,50.23],[17.0,49.5],[13.5,50.0],[13.5,56.1]],
+        // 20-vertex Sava & Danube + Carpathians + Galicia for Austria-Hungary 1914
+        austriaEast1914: [
+          [17.5,50.2],[19.16,50.23],[20.0,50.12],[21.2,50.45],[22.2,50.7],[23.5,50.45],[25.18,50.12],[26.18,49.55],
+          [26.45,48.55],[26.15,48.1],[25.7,47.2],[25.95,46.4],[26.35,45.8],[25.4,45.45],[24.0,45.4],[22.7,45.05],
+          [22.42,44.71],[22.15,44.47],[21.63,44.66],[21.15,44.78],[20.93,44.66],[20.46,44.82],[20.2,44.67],
+          [19.7,44.76],[19.62,44.97],[19.35,44.89],[18.5,45.0],[17.5,49.5],[17.5,50.2]
+        ],
+        // 22-vertex Alpine Austria-Hungary / Italy 1914 (Stelvio -> Garda -> Dolomites -> Isonzo -> Trieste)
+        alpineItaly1914: [
+          [10.45,46.53],[10.52,46.28],[10.58,46.08],[10.62,45.84],[10.82,45.73],[11.02,45.70],[11.24,45.79],
+          [11.48,45.92],[11.72,46.05],[11.96,46.22],[12.18,46.40],[12.40,46.58],[12.68,46.63],[12.98,46.59],
+          [13.28,46.52],[13.52,46.36],[13.54,46.12],[13.48,45.92],[13.40,45.76],[13.34,45.64],[13.55,45.45],
+          [14.20,45.45],[14.20,47.20],[10.45,47.20],[10.45,46.53]
+        ],
+        kars1914: [[41.35,41.65],[41.6,41.1],[42.1,40.4],[42.9,40.0],[43.6,39.85],[44.8,39.7],[44.8,42.0],[41.35,42.0],[41.35,41.65]],
+        southSakhalin: [[141.5,50.0],[145.0,50.0],[145.0,45.5],[141.5,45.5],[141.5,50.0]],
+        westernThrace1914: [[24.55,41.7],[24.75,41.2],[24.72,40.75],[27.0,40.4],[27.0,42.0],[24.55,42.0],[24.55,41.7]],
+        dodecanese1914: [[26.2,37.6],[28.4,37.6],[28.4,35.3],[26.2,35.3],[26.2,37.6]],
+        // 18-vertex organic Sayan Mountains Uriankhai Krai (Tuva) 1914
+        uriankhai1914: [
+          [88.8,50.2],[89.2,50.8],[89.7,51.3],[90.4,51.7],[91.3,52.0],[92.4,52.3],[93.5,53.0],[94.5,53.4],
+          [95.8,53.4],[97.0,53.2],[98.0,52.8],[98.9,52.1],[98.8,51.3],[98.2,50.5],[96.8,49.8],[94.5,49.5],
+          [91.8,49.7],[89.8,50.0],[88.8,50.2]
+        ],
+        // 32-vertex Outer Tibet 1914 (Simla Convention: Ladakh -> Kunlun -> Tanggula -> Jinsha River -> Burma -> Nepal/Bhutan)
+        tibet1914: [
+          [77.5,34.8],[78.2,35.5],[79.4,35.4],[80.6,35.7],[81.8,35.6],[83.1,35.9],[84.4,36.0],[85.7,36.2],
+          [87.0,36.2],[88.3,36.0],[89.4,35.8],[90.3,35.2],[91.1,34.7],[91.9,34.1],[92.8,33.4],[93.9,33.0],
+          [95.1,32.7],[96.3,32.4],[97.4,32.0],[98.2,31.4],[98.6,30.6],[98.8,29.8],[98.6,29.0],[98.1,28.4],
+          [97.4,28.1],[95.5,26.8],[92.0,26.2],[88.0,26.2],[83.5,27.0],[79.5,29.0],[77.5,32.0],[77.5,34.8]
+        ],
+        ottomanRedSea1914: [[32.0,29.6],[36.8,29.5],[37.9,28.0],[38.9,26.2],[40.2,24.4],[41.5,22.0],[42.6,19.6],[43.5,17.4],[44.2,16.0],[45.1,15.5],[45.1,14.2],[44.3,13.4],[43.6,12.5],[32.0,12.5],[32.0,29.6]],
+        jabalShammar1914: [[34.0,24.8],[40.5,25.0],[42.5,25.7],[44.2,26.8],[46.2,28.2],[47.8,29.2],[48.5,31.0],[48.5,33.5],[34.0,33.5],[34.0,24.8]],
+        spanishSahara1914: [[-18.0,27.67],[-8.6,27.67],[-8.6,20.5],[-18.0,20.5],[-18.0,27.67]],
+        germanNewGuinea1914: [[140.8,0.0],[156.5,0.0],[156.5,-7.6],[148.0,-8.0],[145.0,-7.0],[141.0,-5.0],[140.8,0.0]],
+        // 1936 masks
+        kaliningrad: [[19.5,55.3],[23.0,55.3],[23.0,54.3],[19.5,54.3],[19.5,55.3]],
+        gerWestPol36: [[14.0,54.8],[17.8,54.8],[17.2,53.5],[16.0,52.5],[17.5,51.3],[18.4,50.1],[17.5,49.7],[14.0,50.5],[14.0,54.8]],
+        gerEastPrus36: [[19.1,54.5],[22.9,54.5],[22.8,53.4],[19.1,53.3],[19.1,54.5]],
+        polEastBel36: [[23.0,55.8],[27.6,55.6],[27.3,54.0],[27.0,52.2],[26.8,51.2],[23.0,51.2],[23.0,55.8]],
+        polWestUkr36: [[22.0,52.2],[26.8,51.6],[26.5,48.3],[22.0,48.0],[22.0,52.2]],
+        china_manchukuo: [[119.5,53.8],[135.5,53.8],[135.5,38.5],[119.5,39.8],[119.5,53.8]],
+        china_mengkukuo: [[105.0,45.5],[119.5,49.5],[119.5,40.2],[105.0,40.0],[105.0,45.5]],
+        china_sinkiang: [[73.0,49.5],[96.4,49.5],[96.4,35.0],[73.0,35.0],[73.0,49.5]],
+        china_xibei: [[90.0,42.5],[106.5,40.5],[106.5,32.5],[96.4,32.5],[90.0,36.5],[90.0,42.5]],
+        china_ccp: [[106.5,40.0],[111.0,40.0],[110.8,33.5],[106.5,33.5],[106.5,40.0]],
+        china_shanxi: [[110.8,40.5],[114.6,40.5],[114.4,34.8],[110.8,34.8],[110.8,40.5]],
+        china_yunnan: [[97.0,29.0],[105.5,28.0],[106.0,21.0],[97.0,21.0],[97.0,29.0]],
+        china_guangxi: [[105.0,26.2],[117.5,25.5],[117.5,18.0],[105.0,18.0],[105.0,26.2]],
+        // 1960 / 1990 / 2026 masks
+        eastGermany: [[10.6,54.8],[15.2,54.8],[15.2,50.1],[12.1,50.2],[10.6,50.8],[10.6,52.2],[10.9,53.6],[10.6,54.8]],
+        northVietnam: [[102.0,23.5],[110.0,23.5],[110.0,17.0],[102.0,17.0],[102.0,23.5]],
+        northYemen: [[42.0,17.5],[45.5,17.5],[45.5,12.6],[42.0,12.6],[42.0,17.5]],
+        ukrRu2026: [[31.5,44.2],[37.0,44.2],[40.5,47.0],[40.5,50.3],[38.2,50.0],[37.6,48.6],[36.4,47.7],[34.5,47.4],[32.3,46.5],[31.5,46.2],[31.5,44.2]],
+        kashmirPak: [[72.5,37.2],[76.8,37.2],[76.5,35.2],[74.2,34.6],[73.4,33.0],[72.5,33.0],[72.5,37.2]],
+        kashmirChn: [[77.8,36.2],[80.5,36.2],[80.5,33.5],[78.2,33.8],[77.8,36.2]],
+        myanmarArakan: [[92.0,21.5],[94.6,21.5],[94.8,17.5],[92.0,17.5],[92.0,21.5]],
+        myanmarResist: [[92.5,28.6],[101.2,28.6],[101.2,21.0],[97.2,21.0],[96.2,23.2],[94.5,23.8],[92.5,21.5],[92.5,28.6]],
+        sudanRSF: [[21.5,16.5],[29.5,16.5],[30.0,10.5],[21.5,10.5],[21.5,16.5]],
+        syriaSDF: [[37.8,37.4],[42.5,37.4],[42.5,34.4],[39.5,35.2],[37.8,36.0],[37.8,37.4]],
+        yemenHouthi: [[42.2,17.5],[45.6,17.5],[45.2,13.5],[42.2,13.5],[42.2,17.5]],
+        libyaLNA: [[15.0,33.2],[25.5,33.2],[25.5,19.0],[11.5,19.0],[12.5,27.5],[15.0,31.2],[15.0,33.2]],
+        somaliaShabaab: [[41.0,4.8],[46.2,4.8],[44.8,1.5],[41.0,0.0],[41.0,4.8]],
+        saharaSADR: [[-11.8,27.8],[-8.5,27.8],[-8.5,21.2],[-13.0,21.2],[-11.8,25.5],[-11.8,27.8]]
+      };
+
+      // Fallback micro-polygons for European microstates if missing in 110m/50m
+      const MICROSTATE_FALLBACK = {
+        andorra: [1.52, 42.55, 0.14],
+        liechtenstein: [9.55, 47.16, 0.10],
+        san_marino: [12.45, 43.94, 0.09],
+        monaco: [7.42, 43.74, 0.08],
+        malta: [14.43, 35.90, 0.14]
+      };
+
+      function makeMicroPoly(lon, lat, r) {
+        return turf.polygon([[[lon-r,lat-r*0.7],[lon+r,lat-r*0.7],[lon+r,lat+r*0.7],[lon-r,lat+r*0.7],[lon-r,lat-r*0.7]]]);
+      }
+
+      /* ================= STATE & MAP LOADING ================= */
+      let rawTopo = null, geomsById = {}, baseMap = null;
+      const eraCache = {};
+      let activeEra = "1914", mapMode = "political", appMode = "pregame";
+      let showGovs = true, selectedId = null, gameState = null, busy = false;
+      let svgEl, camG, zoomBeh, curT = d3.zoomIdentity;
+
+      function setLoader(visible, status, sub) {
+        const el = document.getElementById("loader");
+        if (status) document.getElementById("loader-status").textContent = status;
+        if (sub) document.getElementById("loader-sub").textContent = sub;
+        el.classList.toggle("hidden", !visible);
+      }
+
+      function hashColor(s) {
+        let h = 0;
+        for (let i = 0; i < s.length; i++) h = s.charCodeAt(i) + ((h << 5) - h);
+        return d3.hsl(Math.abs(h) % 360, 0.44, 0.40).formatHex();
+      }
+
+      function tintSubject(hex) {
+        const c = d3.hsl(hex);
+        c.l = Math.min(0.65, c.l + 0.13);
+        c.s = Math.max(0.28, c.s - 0.08);
+        return c.formatHex();
+      }
+
+      function getIdeology(id, era, ov) {
+        if (["ussr","ussr_1990","china_ccp","east_germany","north_korea","north_vietnam","cuba"].includes(id)) return "communist";
+        if (id === "tuva" && era === "1936") return "communist";
+        if (["china","vietnam","laos"].includes(id) && ["1960","1990","1994","2026"].includes(era)) return "communist";
+        if (["yemen_houthi","somalia_shabaab","afghanistan","iran","sudan_rsf","myanmar_arakan"].includes(id) && era === "2026") return "theocracy";
+        if (era === "1914") {
+          return ["uk","france","usa","canada","australia","new_zealand","south_africa","switzerland","portugal","argentina","brazil","chile"].includes(id) ? "democracy" : "authoritarian";
+        }
+        if (era === "1936") {
+          if (["germany","italy","japan","china_manchukuo","china_mengkukuo"].includes(id) || ov === "italy" || ov === "japan") return "fascist";
+          return ["uk","france","usa","canada","australia","new_zealand","south_africa","czechoslovakia","belgium","netherlands","switzerland","denmark","norway","sweden","finland","spain"].includes(id) ? "democracy" : "authoritarian";
+        }
+        const dems = ["usa","canada","uk","france","west_germany","germany","italy","spain","portugal","belgium","netherlands","denmark","norway","sweden","finland","ireland","switzerland","austria","greece","poland","czechia","slovakia","ukraine","india","japan","south_korea","australia","new_zealand","brazil","argentina","chile","mexico","myanmar_resist","somaliland"];
+        return dems.includes(id) ? "democracy" : "authoritarian";
+      }
+
+      async function loadBaseAtlas() {
+        if (baseMap) return baseMap;
+        const urls = [
+          "https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-50m.json",
+          "https://unpkg.com/world-atlas@2.0.2/countries-50m.json",
+          "https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-110m.json"
+        ];
+        let topo = null;
+        for (const u of urls) {
+          try {
+            const r = await fetch(u);
+            if (r.ok) { topo = await r.json(); break; }
+          } catch (e) {}
+        }
+        if (!topo) throw new Error("Не удалось загрузить world-atlas CDN");
+
+        rawTopo = topo;
+        geomsById = {};
+        baseMap = {};
+        const fc = topojson.feature(topo, topo.objects.countries);
+        const rawGeoms = topo.objects.countries.geometries;
+
+        for (let i = 0; i < fc.features.length; i++) {
+          const f = fc.features[i];
+          if (!f.geometry || !f.geometry.coordinates) continue;
+          const iso = f.id !== undefined ? String(f.id).padStart(3, "0") : "";
+          const nm = String(f.properties?.name || "").toLowerCase().trim();
+          if (iso === "010" || nm.includes("antarctica")) continue;
+          const hit = ISO_BASE[iso] || NAME_FALLBACK[nm];
+          if (!hit) continue;
+          const [id, ru] = hit;
+          baseMap[id] = { id, ru, feature: { type: "Feature", properties: { id }, geometry: f.geometry } };
+          if (!geomsById[id]) geomsById[id] = [];
+          geomsById[id].push(rawGeoms[i]);
+        }
+
+        // Ensure European microstates exist without black holes
+        Object.entries(MICROSTATE_FALLBACK).forEach(([id, [lon, lat, r]]) => {
+          if (!baseMap[id]) {
+            const ru = NAME_FALLBACK[id.replace("_"," ")]?.[1] || id;
+            baseMap[id] = { id, ru, feature: makeMicroPoly(lon, lat, r) };
+          }
+        });
+        return baseMap;
+      }
+
+      function topoMerge(ids) {
+        const gs = [];
+        for (const id of ids) if (geomsById[id]) gs.push(...geomsById[id]);
+        if (!gs.length) return null;
+        return { type: "Feature", properties: {}, geometry: topojson.merge(rawTopo, gs) };
+      }
+
+      /* ================= ERA BUILDER ================= */
+      function buildEra(eraId) {
+        if (eraCache[eraId]) return eraCache[eraId];
+        const rem = {};
+        Object.keys(baseMap).forEach(k => { rem[k] = baseMap[k].feature; });
+        const consumed = new Set();
+        const pieces = [];
+        const meta = {};
+
+        const def = (id, nameRu, overlordId = null, status = "Суверенная держава", color = null) => {
+          if (!meta[id]) meta[id] = { id, nameRu, overlordId, status, color: color || STATE_COLORS[id] || hashColor(id) };
+        };
+        const add = (regId, stateId, regName, feat, cls = "") => {
+          if (!feat || !feat.geometry) return;
+          pieces.push({ regionId: regId, stateId, regionNameRu: regName, feature: feat, styleClass: cls });
+        };
+        const take = (baseId, stateId, regName, cls = "") => {
+          if (!rem[baseId]) return;
+          consumed.add(baseId);
+          add(baseId, stateId, regName || baseMap[baseId].ru, rem[baseId], cls);
+        };
+        const carve = (baseId, mask, stateId, regId, regName, cls = "") => {
+          if (!rem[baseId]) return;
+          const cut = safeClip(rem[baseId], mask, true);
+          if (cut) {
+            add(regId, stateId, regName, cut, cls);
+            rem[baseId] = safeSubtract(rem[baseId], mask, true);
+          }
+        };
+        const mark = (ids) => ids.forEach(i => consumed.add(i));
+
+        if (eraId === "1914") {
+          def("russian_empire","Российская империя");
+          def("tuva","Урянхайский край (Тыва)","russian_empire","Протекторат","#2d8a7a");
+          def("german_empire","Германская империя");
+          def("austria_hungary","Австро-Венгрия");
+          def("ottoman_empire","Османская империя");
+          def("uk","Британская империя");
+          def("france","Франция");
+          def("italy","Италия");
+          def("denmark","Дания");
+          def("bulgaria","Царство Болгария");
+          def("serbia","Королевство Сербия");
+          def("japan","Японская империя");
+          def("china","Китайская Республика");
+          def("tibet","Тибет");
+          def("nejd","Эмират Неджд и Хаса");
+          def("jabal_shammar","Эмират Джебель-Шаммар");
+          def("aden","Британский Аден","uk","Протекторат");
+          def("iran","Персия");
+          def("thailand","Сиам");
+          def("ethiopia","Абиссиния");
+          def("liberia","Либерия");
+
+          // 1. RUSSIAN EMPIRE + URIANKHAI (TUVA)
+          const ruIds = ["russia","finland","estonia","latvia","belarus","moldova","georgia","armenia","azerbaijan","kazakhstan","uzbekistan","turkmenistan","kyrgyzstan","tajikistan"];
+          let ruG = topoMerge(ruIds); mark(ruIds);
+
+          const tuvaG = safeClip(ruG, MASKS.uriankhai1914, true);
+          ruG = safeSubtract(ruG, MASKS.uriankhai1914, true);
+          add("tuva", "tuva", "Урянхайский край (Тыва)", tuvaG);
+
+          const karafutoG = safeClip(ruG, MASKS.southSakhalin, false);
+          ruG = safeSubtract(ruG, MASKS.southSakhalin, false);
+
+          const ruEP = safeClip(ruG, MASKS.gerEast1914, true);
+          ruG = safeSubtract(ruG, MASKS.gerEast1914, true);
+
+          const lithMemel = safeClip(rem["lithuania"], MASKS.gerEast1914, true);
+          const lithRu = safeSubtract(rem["lithuania"], MASKS.gerEast1914, true);
+          consumed.add("lithuania");
+
+          // Exhaustive 3-way partition of Poland (AH Galicia -> German West/North -> Russian Congress Poland)
+          const polAH = safeClip(rem["poland"], MASKS.austriaEast1914, true);
+          const polRem = safeSubtract(rem["poland"], MASKS.austriaEast1914, true);
+          const polGer = safeClip(polRem, MASKS.gerEast1914, true);
+          const polRu = safeSubtract(polRem, MASKS.gerEast1914, true);
+          consumed.add("poland");
+
+          const ukrAH = safeClip(rem["ukraine"], MASKS.austriaEast1914, true);
+          const ukrRu = safeSubtract(rem["ukraine"], MASKS.austriaEast1914, true);
+          consumed.add("ukraine");
+
+          const karsRu = safeClip(rem["turkey"], MASKS.kars1914, true);
+          rem["turkey"] = safeSubtract(rem["turkey"], MASKS.kars1914, true);
+
+          ruG = safeUnion(ruG, lithRu);
+          ruG = safeUnion(ruG, polRu);
+          ruG = safeUnion(ruG, ukrRu);
+          ruG = safeUnion(ruG, karsRu);
+          add("russian_empire", "russian_empire", "Российская империя", ruG);
+
+          // 2. GERMAN EMPIRE
+          const nSch = safeClip(rem["denmark"], MASKS.northSchleswig1914, false);
+          rem["denmark"] = safeSubtract(rem["denmark"], MASKS.northSchleswig1914, false);
+          const als = safeClip(rem["france"], MASKS.alsaceLorraine1914, true);
+          rem["france"] = safeSubtract(rem["france"], MASKS.alsaceLorraine1914, true);
+
+          let gerG = rem["germany"]; consumed.add("germany");
+          gerG = safeUnion(gerG, nSch);
+          gerG = safeUnion(gerG, als);
+          gerG = safeUnion(gerG, ruEP);
+          gerG = safeUnion(gerG, lithMemel);
+          gerG = safeUnion(gerG, polGer);
+          add("german_empire", "german_empire", "Германская империя", gerG);
+
+          // 3. AUSTRIA-HUNGARY, ITALY & BALKANS
+          if (rem["vatican"]) { rem["italy"] = safeUnion(rem["italy"], rem["vatican"]); consumed.add("vatican"); }
+          rem["italy"] = stripHolesInBBox(rem["italy"], 12.2, 12.7, 41.7, 42.1);
+
+          const ahIds = ["austria","hungary","czechia","slovakia","slovenia","croatia","bosnia"];
+          let ahG = topoMerge(ahIds); mark(ahIds);
+
+          const romAH = safeClip(rem["romania"], MASKS.austriaEast1914, true);
+          rem["romania"] = safeSubtract(rem["romania"], MASKS.austriaEast1914, true);
+
+          const serbVoj = safeClip(rem["serbia"], MASKS.austriaEast1914, true);
+          rem["serbia"] = safeSubtract(rem["serbia"], MASKS.austriaEast1914, true);
+
+          const itTyr = safeClip(rem["italy"], MASKS.alpineItaly1914, true);
+          rem["italy"] = safeSubtract(rem["italy"], MASKS.alpineItaly1914, true);
+
+          ahG = safeUnion(ahG, polAH);
+          ahG = safeUnion(ahG, ukrAH);
+          ahG = safeUnion(ahG, romAH);
+          ahG = safeUnion(ahG, serbVoj);
+          ahG = safeUnion(ahG, itTyr);
+          add("austria_hungary", "austria_hungary", "Австро-Венгрия", ahG);
+
+          // Western Thrace -> Bulgaria (Greece does NOT border Ottomans); Dodecanese -> Italy
+          const wThrace = safeClip(rem["greece"], MASKS.westernThrace1914, false);
+          rem["greece"] = safeSubtract(rem["greece"], MASKS.westernThrace1914, false);
+          const dodec = safeClip(rem["greece"], MASKS.dodecanese1914, false);
+          rem["greece"] = safeSubtract(rem["greece"], MASKS.dodecanese1914, false);
+          rem["italy"] = safeUnion(rem["italy"], dodec);
+          add("bulgaria", "bulgaria", "Царство Болгария", safeUnion(rem["bulgaria"], wThrace));
+          consumed.add("bulgaria");
+
+          const serbG = safeUnion(rem["serbia"], topoMerge(["kosovo","macedonia"]));
+          mark(["serbia","kosovo","macedonia"]);
+          add("serbia", "serbia", "Королевство Сербия", serbG);
+
+          // 4. UK, CYPRUS, MALTA, DENMARK
+          add("uk", "uk", "Британская империя", topoMerge(["uk","ireland"])); mark(["uk","ireland"]);
+          def("cyprus","Британский Кипр","uk","Колония");
+          add("cyprus","cyprus","Британский Кипр", topoMerge(["cyprus","n_cyprus"])); mark(["cyprus","n_cyprus"]);
+          def("malta","Британская Мальта","uk","Колония"); take("malta","malta","Британская Мальта");
+          if (rem["faroe"]) { rem["denmark"] = safeUnion(rem["denmark"], rem["faroe"]); consumed.add("faroe"); }
+          def("iceland","Исландия","denmark","Автономия"); take("iceland","iceland","Исландия");
+          def("greenland","Гренландия","denmark","Колония"); take("greenland","greenland","Гренландия");
+
+          // 5. OTTOMAN EMPIRE & ARABIA
+          const ottIds = ["syria","lebanon","israel","palestine","jordan","iraq"];
+          let ottG = safeUnion(rem["turkey"], topoMerge(ottIds));
+          consumed.add("turkey"); mark(ottIds);
+          const hejazG = safeClip(rem["saudi_arabia"], MASKS.ottomanRedSea1914, true);
+          const nYemG = safeClip(rem["yemen"], MASKS.ottomanRedSea1914, true);
+          ottG = safeUnion(ottG, hejazG);
+          ottG = safeUnion(ottG, nYemG);
+          add("ottoman_empire", "ottoman_empire", "Османская империя", ottG);
+
+          const adenG = safeSubtract(rem["yemen"], MASKS.ottomanRedSea1914, true); consumed.add("yemen");
+          add("aden", "aden", "Британский Аден", adenG);
+
+          const saudiRem = safeSubtract(rem["saudi_arabia"], MASKS.ottomanRedSea1914, true); consumed.add("saudi_arabia");
+          add("jabal_shammar", "jabal_shammar", "Эмират Джебель-Шаммар", safeClip(saudiRem, MASKS.jabalShammar1914, true));
+          add("nejd", "nejd", "Эмират Неджд и Хаса", cleanSlivers(safeSubtract(saudiRem, MASKS.jabalShammar1914, true), 0.15));
+
+          ["kuwait","qatar","bahrain","oman","uae"].forEach(k => {
+            const nm = k === "uae" ? "Договорный Оман" : baseMap[k]?.ru;
+            def(k, nm, "uk", "Протекторат"); take(k, k, nm);
+          });
+
+          // 6. CHINA, TIBET & JAPAN
+          const tibG = safeClip(rem["china"], MASKS.tibet1914, true);
+          const chnG = safeSubtract(rem["china"], MASKS.tibet1914, true);
+          consumed.add("china");
+          add("tibet", "tibet", "Тибет", tibG);
+          add("china", "china", "Китайская Республика", chnG);
+
+          let japG = safeUnion(topoMerge(["japan","north_korea","south_korea","taiwan"]), karafutoG);
+          mark(["japan","north_korea","south_korea","taiwan"]);
+          add("japan", "japan", "Японская империя", japG);
+
+          // 7. ASIA, OCEANIA & CARIBBEAN COLONIES
+          def("british_india","Британская Индия","uk","Британский Радж");
+          add("british_india","british_india","Британская Индия", topoMerge(["india","pakistan","bangladesh","myanmar"]));
+          mark(["india","pakistan","bangladesh","myanmar"]);
+          def("ceylon","Цейлон","uk","Колония"); take("sri_lanka","ceylon","Цейлон");
+          def("british_malaya","Британская Малайя","uk","Колония");
+          add("british_malaya","british_malaya","Британская Малайя", topoMerge(["malaysia","brunei","singapore"]));
+          mark(["malaysia","brunei","singapore"]);
+          def("french_indochina","Французский Индокитай","france","Колония");
+          add("french_indochina","french_indochina","Французский Индокитай", topoMerge(["vietnam","laos","cambodia"]));
+          mark(["vietnam","laos","cambodia"]);
+          take("thailand","thailand","Сиам");
+          def("dutch_east_indies","Голландская Ост-Индия","netherlands","Колония"); take("indonesia","dutch_east_indies","Голландская Ост-Индия");
+          def("port_timor","Португальский Тимор","portugal","Колония"); take("timor_leste","port_timor","Португальский Тимор");
+          def("philippines","Филиппины","usa","Протекторат"); take("philippines","philippines","Филиппины");
+
+          def("german_new_guinea","Германская Новая Гвинея","german_empire","Колония");
+          def("papua_territory","Территория Папуа","uk","Колония (Австралия)");
+          add("german_new_guinea","german_new_guinea","Германская Новая Гвинея", safeClip(rem["png"], MASKS.germanNewGuinea1914, false));
+          add("papua_territory","papua_territory","Территория Папуа", safeSubtract(rem["png"], MASKS.germanNewGuinea1914, false));
+          consumed.add("png");
+
+          ["australia","new_zealand","canada"].forEach(k => { def(k, baseMap[k].ru, "uk", "Доминион"); take(k, k, baseMap[k].ru); });
+          ["bahamas","jamaica","belize","trinidad","guyana","falklands","fiji","solomon_islands","vanuatu"].forEach(k => {
+            if (!rem[k]) return;
+            const nm = k === "belize" ? "Британский Гондурас" : k === "guyana" ? "Британская Гвиана" : baseMap[k].ru;
+            def(k, nm, "uk", "Колония"); take(k, k, nm);
+          });
+          if (rem["puerto_rico"]) { def("puerto_rico","Пуэрто-Рико","usa","Территория"); take("puerto_rico","puerto_rico","Пуэрто-Рико"); }
+          if (rem["suriname"]) { def("suriname","Нидерландская Гвиана","netherlands","Колония"); take("suriname","suriname","Нидерландская Гвиана"); }
+          if (rem["fr_guiana"]) { def("fr_guiana","Французская Гвиана","france","Колония"); take("fr_guiana","fr_guiana","Французская Гвиана"); }
+          if (rem["new_caledonia"]) { def("new_caledonia","Новая Каледония","france","Колония"); take("new_caledonia","new_caledonia","Новая Каледония"); }
+
+          // 8. AFRICA 1914 (ONLY Abyssinia & Liberia independent!)
+          take("ethiopia","ethiopia","Абиссиния"); take("liberia","liberia","Либерия");
+          const morSah = topoMerge(["morocco","western_sahara"]); mark(["morocco","western_sahara"]);
+          def("spanish_sahara","Испанская Сахара","spain","Колония");
+          def("french_morocco","Французское Марокко","france","Протекторат");
+          add("spanish_sahara","spanish_sahara","Испанская Сахара", safeClip(morSah, MASKS.spanishSahara1914, true));
+          add("french_morocco","french_morocco","Французское Марокко", safeSubtract(morSah, MASKS.spanishSahara1914, true));
+
+          def("egypt","Египет","uk","Протекторат"); take("egypt","egypt","Египет");
+          def("anglo_sudan","Англо-Египетский Судан","uk","Кондоминиум");
+          add("anglo_sudan","anglo_sudan","Англо-Египетский Судан", topoMerge(["sudan","south_sudan"])); mark(["sudan","south_sudan"]);
+          def("south_africa","Южно-Африканский Союз","uk","Доминион");
+          add("south_africa","south_africa","Южно-Африканский Союз", topoMerge(["south_africa","lesotho","eswatini"])); mark(["south_africa","lesotho","eswatini"]);
+          def("rhodesia","Родезия","uk","Колония");
+          add("rhodesia","rhodesia","Родезия", topoMerge(["zambia","zimbabwe"])); mark(["zambia","zimbabwe"]);
+          ["kenya","uganda","malawi","botswana","nigeria","ghana","sierra_leone","gambia","somaliland"].forEach(k => {
+            if (!rem[k]) return;
+            const nm = k === "ghana" ? "Золотой Берег" : k === "botswana" ? "Бечуаналенд" : k === "malawi" ? "Ньясаленд" : baseMap[k].ru;
+            def(k, nm, "uk", "Колония"); take(k, k, nm);
+          });
+          def("french_wa","Французская Западная Африка","france","Колония");
+          const fwa = ["mauritania","mali","niger","senegal","guinea","ivory_coast","burkina_faso","benin"];
+          add("french_wa","french_wa","Французская Западная Африка", topoMerge(fwa)); mark(fwa);
+          def("french_ea","Французская Экваториальная Африка","france","Колония");
+          const fea = ["chad","car","congo","gabon"];
+          add("french_ea","french_ea","Французская Экваториальная Африка", topoMerge(fea)); mark(fea);
+          ["algeria","tunisia","madagascar","djibouti"].forEach(k => { if (rem[k]) { def(k, baseMap[k].ru, "france", "Колония"); take(k, k, baseMap[k].ru); } });
+          def("german_ea","Германская Восточная Африка","german_empire","Колония");
+          add("german_ea","german_ea","Германская Восточная Африка", topoMerge(["tanzania","rwanda","burundi"])); mark(["tanzania","rwanda","burundi"]);
+          def("german_swa","Германская Юго-Западная Африка","german_empire","Колония"); take("namibia","german_swa","Германская Юго-Западная Африка");
+          def("german_cameroon","Германский Камерун","german_empire","Колония"); take("cameroon","german_cameroon","Германский Камерун");
+          def("german_togo","Германское Того","german_empire","Колония"); take("togo","german_togo","Германское Того");
+          def("belgian_congo","Бельгийское Конго","belgium","Колония"); take("dr_congo","belgian_congo","Бельгийское Конго");
+          ["angola","mozambique","guinea_bissau"].forEach(k => { if (rem[k]) { def(k, baseMap[k].ru, "portugal", "Колония"); take(k, k, baseMap[k].ru); } });
+          ["libya","eritrea","somalia"].forEach(k => { if (rem[k]) { def(k, baseMap[k].ru, "italy", "Колония"); take(k, k, baseMap[k].ru); } });
+          def("spanish_guinea","Испанская Гвинея","spain","Колония"); take("eq_guinea","spanish_guinea","Испанская Гвинея");
+        }
+        else if (eraId === "1936") {
+          def("germany","Третий Рейх"); def("ussr","СССР"); def("tuva","Танну-Тува"); def("poland","Польша");
+          def("czechoslovakia","Чехословакия"); def("romania","Румыния"); def("yugoslavia","Югославия");
+          def("uk","Британская империя"); def("japan","Японская империя");
+          carve("russia", MASKS.kaliningrad, "germany", "ep_36", "Восточная Пруссия", "seamless");
+          carve("russia", MASKS.uriankhai1914, "tuva", "tuva", "Танну-Тува");
+          carve("russia", MASKS.southSakhalin, "japan", "kar_36", "Карафуто", "seamless");
+          carve("poland", MASKS.gerWestPol36, "germany", "gwp_36", "Померания и Силезия", "seamless");
+          carve("poland", MASKS.gerEastPrus36, "germany", "gep_36", "Восточная Пруссия", "seamless");
+          carve("belarus", MASKS.polEastBel36, "poland", "peb_36", "Зап. Белоруссия", "seamless");
+          carve("ukraine", MASKS.polWestUkr36, "poland", "pwu_36", "Зап. Украина", "seamless");
+          take("germany","germany"); take("poland","poland");
+          ["russia","belarus","ukraine","georgia","armenia","azerbaijan","kazakhstan","uzbekistan","turkmenistan","kyrgyzstan","tajikistan"].forEach(k => take(k,"ussr",null,"seamless"));
+          ["czechia","slovakia"].forEach(k => take(k,"czechoslovakia",null,"seamless"));
+          ["romania","moldova"].forEach(k => take(k,"romania",null,"seamless"));
+          ["slovenia","croatia","bosnia","serbia","montenegro","kosovo","macedonia"].forEach(k => take(k,"yugoslavia",null,"seamless"));
+          // 10 Chinese Warlords
+          const wl = [
+            ["china_manchukuo","Маньчжоу-го","japan","Марионетка",MASKS.china_manchukuo],
+            ["china_mengkukuo","Мэнцзян","japan","Марионетка",MASKS.china_mengkukuo],
+            ["china_sinkiang","Синьцзян",null,"Суверенная держава",MASKS.china_sinkiang],
+            ["china_tibet","Тибет",null,"Суверенная держава",MASKS.tibet1914],
+            ["china_xibei","Сибэй Сань Ма",null,"Суверенная держава",MASKS.china_xibei],
+            ["china_ccp","Коммунистический Китай (КПК)",null,"Суверенная держава",MASKS.china_ccp],
+            ["china_shanxi","Клика Шаньси",null,"Суверенная держава",MASKS.china_shanxi],
+            ["china_yunnan","Клика Юньнань",null,"Суверенная держава",MASKS.china_yunnan],
+            ["china_guangxi","Гуансийская клика",null,"Суверенная держава",MASKS.china_guangxi]
+          ];
+          wl.forEach(([id, nm, ov, st, m]) => { def(id, nm, ov, st); carve("china", m, id, id, nm); });
+          def("china_kmt","Китайская Республика (Гоминьдан)"); take("china","china_kmt","Китайская Республика (Гоминьдан)");
+          ["japan","north_korea","south_korea","taiwan"].forEach(k => take(k,"japan",null,"seamless"));
+          def("british_india","Британская Индия","uk","Британский Радж");
+          ["india","pakistan","bangladesh","myanmar"].forEach(k => take(k,"british_india",null,"seamless"));
+          def("french_indochina","Французский Индокитай","france","Колония");
+          ["vietnam","laos","cambodia"].forEach(k => take(k,"french_indochina",null,"seamless"));
+          ["australia","new_zealand","canada","south_africa"].forEach(k => { def(k, baseMap[k].ru, "uk", "Доминион"); take(k, k, baseMap[k].ru); });
+        }
+        else if (eraId === "1960") {
+          def("ussr","СССР"); def("west_germany","ФРГ"); def("east_germany","ГДР");
+          def("czechoslovakia","Чехословакия"); def("yugoslavia","Югославия");
+          def("north_vietnam","Северный Вьетнам"); def("south_vietnam","Южный Вьетнам");
+          ["russia","ukraine","belarus","estonia","latvia","lithuania","moldova","georgia","armenia","azerbaijan","kazakhstan","uzbekistan","turkmenistan","kyrgyzstan","tajikistan"].forEach(k => take(k,"ussr",null,"seamless"));
+          carve("germany", MASKS.eastGermany, "east_germany", "east_germany", "ГДР"); take("germany","west_germany","ФРГ");
+          ["czechia","slovakia"].forEach(k => take(k,"czechoslovakia",null,"seamless"));
+          ["slovenia","croatia","bosnia","serbia","montenegro","kosovo","macedonia"].forEach(k => take(k,"yugoslavia",null,"seamless"));
+          carve("vietnam", MASKS.northVietnam, "north_vietnam", "north_vietnam", "Северный Вьетнам"); take("vietnam","south_vietnam","Южный Вьетнам");
+          ["pakistan","bangladesh"].forEach(k => take(k,"pakistan",null,"seamless"));
+          ["sudan","south_sudan"].forEach(k => take(k,"sudan",null,"seamless"));
+        }
+        else if (eraId === "1990") {
+          def("ussr_1990","СССР"); def("west_germany","ФРГ"); def("east_germany","ГДР");
+          def("czechoslovakia","Чехословакия"); def("yugoslavia","Югославия");
+          const reps = {
+            russia:"РСФСР", ukraine:"Украинская ССР", belarus:"Белорусская ССР", estonia:"Эстонская ССР",
+            latvia:"Латвийская ССР", lithuania:"Литовская ССР", moldova:"Молдавская ССР", georgia:"Грузинская ССР",
+            armenia:"Армянская ССР", azerbaijan:"Азербайджанская ССР", kazakhstan:"Казахская ССР",
+            uzbekistan:"Узбекская ССР", turkmenistan:"Туркменская ССР", kyrgyzstan:"Киргизская ССР", tajikistan:"Таджикская ССР"
+          };
+          Object.entries(reps).forEach(([k, nm]) => take(k, "ussr_1990", nm, "federal"));
+          carve("germany", MASKS.eastGermany, "east_germany", "east_germany", "ГДР"); take("germany","west_germany","ФРГ");
+          ["czechia","slovakia"].forEach(k => take(k,"czechoslovakia",baseMap[k]?.ru,"federal"));
+          ["slovenia","croatia","bosnia","serbia","montenegro","kosovo","macedonia"].forEach(k => take(k,"yugoslavia",baseMap[k]?.ru,"federal"));
+          ["sudan","south_sudan"].forEach(k => take(k,"sudan",null,"seamless"));
+        }
+        else if (eraId === "1994") {
+          def("yugoslavia","СР Югославия");
+          ["serbia","montenegro","kosovo"].forEach(k => take(k,"yugoslavia",null,"seamless"));
+          ["sudan","south_sudan"].forEach(k => take(k,"sudan",null,"seamless"));
+        }
+        else if (eraId === "2026") {
+          carve("ukraine", MASKS.ukrRu2026, "russia", "ru_front_26", "Новые регионы / Крым (де-факто РФ)", "frontline");
+          carve("india", MASKS.kashmirPak, "pakistan", "kashmir_pak", "Азад Кашмир (де-факто Пакистан)", "seamless");
+          carve("india", MASKS.kashmirChn, "china", "kashmir_chn", "Аксайчин (де-факто Китай)", "seamless");
+          def("myanmar_junta","Мьянма (Хунта)"); def("myanmar_arakan","Армия Аракана"); def("myanmar_resist","Сопротивление Мьянмы");
+          carve("myanmar", MASKS.myanmarArakan, "myanmar_arakan", "myanmar_arakan", "Ракхайн (Армия Аракана)", "frontline");
+          carve("myanmar", MASKS.myanmarResist, "myanmar_resist", "myanmar_resist", "Зоны сопротивления", "frontline");
+          take("myanmar","myanmar_junta","Мьянма (Хунта)");
+          def("sudan_saf","Судан (СВС)"); def("sudan_rsf","СБР (Дарфур)");
+          carve("sudan", MASKS.sudanRSF, "sudan_rsf", "sudan_rsf", "Дарфур (СБР)", "frontline"); take("sudan","sudan_saf","Судан (СВС)");
+          def("syria_gov","Сирия (Правительство)"); def("syria_sdf","СДС (Северо-Восток)");
+          carve("syria", MASKS.syriaSDF, "syria_sdf", "syria_sdf", "СДС", "frontline"); take("syria","syria_gov","Сирия (Правительство)");
+          def("yemen_houthi","Йемен (Хуситы)"); def("yemen_gov","Йемен (Правительство)");
+          carve("yemen", MASKS.yemenHouthi, "yemen_houthi", "yemen_houthi", "Хуситы", "frontline"); take("yemen","yemen_gov","Йемен (Правительство)");
+          def("libya_gnu","Ливия (ПНЕ)"); def("libya_lna","Ливия (ЛНА)");
+          carve("libya", MASKS.libyaLNA, "libya_lna", "libya_lna", "ЛНА", "frontline"); take("libya","libya_gnu","Ливия (ПНЕ)");
+          def("somalia_shabaab","Аш-Шабааб"); def("somalia_gov","Сомали (Правительство)");
+          carve("somalia", MASKS.somaliaShabaab, "somalia_shabaab", "somalia_shabaab", "Аш-Шабааб", "frontline"); take("somalia","somalia_gov","Сомали (Правительство)");
+          def("sahara_sadr","САДР (Полисарио)");
+          carve("western_sahara", MASKS.saharaSADR, "sahara_sadr", "sahara_sadr", "САДР", "frontline");
+          take("western_sahara","morocco","Западная Сахара (де-факто Марокко)","seamless");
+        }
+
+        // Remaining unconsumed sovereign states
+        Object.keys(rem).forEach(k => {
+          if (consumed.has(k) || !rem[k]) return;
+          def(k, baseMap[k].ru);
+          add(k, k, baseMap[k].ru, rem[k]);
+        });
+
+        const owners = {}, regionsMap = {}, regions = [];
+        pieces.forEach(p => {
+          if (!meta[p.stateId]) def(p.stateId, baseMap[p.stateId]?.ru || p.regionNameRu);
+          const m = meta[p.stateId];
+          if (!owners[p.stateId]) {
+            owners[p.stateId] = {
+              id: p.stateId, nameRu: m.nameRu, baseColor: m.color,
+              overlordId: m.overlordId, statusLabel: m.status,
+              ideology: getIdeology(p.stateId, eraId, m.overlordId),
+              features: [], area: 0
+            };
+          }
+          owners[p.stateId].features.push(p.feature);
+          let a = 0;
+          for (const poly of explodePolys(p.feature)) a += ringAreaDeg2(poly.geometry.coordinates[0]);
+          owners[p.stateId].area += a;
+
+          const rId = regionsMap[p.regionId] ? `${p.regionId}_${regions.length}` : p.regionId;
+          const obj = { regionId: rId, initialOwnerId: p.stateId, regionNameRu: p.regionNameRu, styleClass: p.styleClass, feature: p.feature };
+          regionsMap[rId] = obj;
+          regions.push(obj);
+        });
+
+        Object.values(owners).forEach(o => { if (o.overlordId && !owners[o.overlordId]) o.overlordId = null; });
+        const out = { regions, regionsMap, owners };
+        eraCache[eraId] = out;
+        return out;
+      }
+
+      /* ================= INFINITE 4-COPY RENDERER & LABELS ================= */
+      function ptInRing(x, y, ring) {
+        let inside = false;
+        for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+          const xi = ring[i][0], yi = ring[i][1], xj = ring[j][0], yj = ring[j][1];
+          if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / ((yj - yi) || 1e-9) + xi)) inside = !inside;
+        }
+        return inside;
+      }
+
+      function computeLabels(eraData) {
+        const list = Object.values(eraData.owners).filter(o => o.area > 3.5).sort((a, b) => b.area - a.area);
+        const placed = [], out = [];
+        for (const o of list) {
+          let pt = null;
+          if (LABEL_ANCHORS[o.id]) pt = projectPoint(LABEL_ANCHORS[o.id][0], LABEL_ANCHORS[o.id][1]);
+          else {
+            let bestR = null, bestA = -1;
+            for (const f of o.features) {
+              for (const p of explodePolys(f)) {
+                const a = ringAreaDeg2(p.geometry.coordinates[0]);
+                if (a > bestA) { bestA = a; bestR = p.geometry.coordinates[0]; }
+              }
+            }
+            if (bestR) {
+              const b = ringBBox(bestR);
+              pt = projectPoint((b[0] + b[2]) / 2, (b[1] + b[3]) / 2);
+            }
+          }
+          if (!pt) continue;
+          const fs = Math.max(7, Math.min(18, Math.sqrt(o.area) * 0.62));
+          const w = o.nameRu.length * fs * 0.56 + 6, h = fs * 1.2 + 3;
+          const box = [pt[0] - w / 2, pt[1] - h / 2, pt[0] + w / 2, pt[1] + h / 2];
+          if (!placed.some(p => boxesHit(p, box))) {
+            placed.push(box);
+            out.push({ id: o.id, nameRu: o.nameRu, x: pt[0], y: pt[1], fs });
+          }
+        }
+        return out;
+      }
+
+      function initCamera() {
+        svgEl = d3.select("#world-svg");
+        camG = d3.select("#map-camera");
+        zoomBeh = d3.zoom().clickDistance(8).scaleExtent([0.8, 28]).on("zoom", (e) => {
+          curT = e.transform;
+          applyCamera(curT);
+        });
+        svgEl.call(zoomBeh);
+        document.getElementById("btn-zin").onclick = () => svgEl.transition().duration(180).call(zoomBeh.scaleBy, 1.45);
+        document.getElementById("btn-zout").onclick = () => svgEl.transition().duration(180).call(zoomBeh.scaleBy, 0.7);
+        document.getElementById("btn-zrst").onclick = () => resetCamera(true);
+      }
+
+      function applyCamera(t) {
+        const vw = window.innerWidth, vh = window.innerHeight, k = t.k;
+        const span = MAP_W * k;
+        let wx = ((t.x % span) + span) % span;
+        if (wx > 0) wx -= span;
+        const mh = MAP_H * k;
+        const wy = mh <= vh ? (vh - mh) / 2 : Math.max(vh - mh - 60, Math.min(60, t.y));
+        const shifts = [-1, 0, 1, 2];
+        camG.selectAll("g.world-copy").each(function(d, i) {
+          d3.select(this).attr("transform", `translate(${wx + shifts[i] * span}, ${wy}) scale(${k})`);
+        });
+        const ls = Math.pow(k, 0.72);
+        camG.selectAll("text.map-label").attr("font-size", d => (d.fs / ls) + "px").style("stroke-width", (2.2 / ls) + "px");
+        camG.selectAll("text.gov-label")
+          .style("display", (showGovs && activeEra === "1914" && k >= 3.0) ? null : "none")
+          .attr("font-size", (10.5 / ls) + "px").style("stroke-width", (1.6 / ls) + "px");
+      }
+
+      function resetCamera(anim) {
+        const vw = window.innerWidth, vh = window.innerHeight, k = 2.1;
+        const [cx, cy] = projectPoint(32, 46);
+        const target = d3.zoomIdentity.translate(vw / 2 - cx * k, vh / 2 - cy * k).scale(k);
+        if (anim) svgEl.transition().duration(320).call(zoomBeh.transform, target);
+        else svgEl.call(zoomBeh.transform, target);
+      }
+
+      function renderMap(eraData) {
+        camG.selectAll("*").remove();
+        const defs = svgEl.select("defs");
+        defs.select("#clip-ru-1914").remove();
+        const ruReg = activeEra === "1914" ? eraData.regionsMap["russian_empire"] : null;
+        if (ruReg) {
+          defs.append("clipPath").attr("id", "clip-ru-1914").append("path").attr("d", geoToSvgPath(ruReg.feature.geometry));
+        }
+
+        const grat = buildGraticule();
+        const labels = computeLabels(eraData);
+        const tip = document.getElementById("tooltip");
+
+        [-1, 0, 1, 2].forEach(() => {
+          const g = camG.append("g").attr("class", "world-copy");
+          g.append("rect").attr("class", "ocean-rect").attr("width", MAP_W).attr("height", MAP_H).on("click", clearSelection);
+          g.append("path").attr("class", "graticule").attr("d", grat);
+
+          const tg = g.append("g");
+          eraData.regions.forEach(reg => {
+            tg.append("path")
+              .attr("class", `territory ${reg.styleClass || ""}`.trim())
+              .attr("data-reg", reg.regionId)
+              .attr("data-ow", getRegOwner(reg.regionId))
+              .attr("d", geoToSvgPath(reg.feature.geometry))
+              .on("mouseenter", () => d3.selectAll(`.territory[data-ow="${getRegOwner(reg.regionId)}"]`).classed("hovered", true))
+              .on("mousemove", (ev) => showTooltip(ev, reg.regionId))
+              .on("mouseleave", () => {
+                d3.selectAll(`.territory[data-ow="${getRegOwner(reg.regionId)}"]`).classed("hovered", false);
+                tip.classList.add("hidden");
+              })
+              .on("click", (ev) => { ev.stopPropagation(); selectTerritory(reg.regionId); });
+          });
+
+          if (ruReg) {
+            const govG = g.append("g").attr("class", "gov-layer").attr("clip-path", "url(#clip-ru-1914)").style("display", showGovs ? null : "none");
+            RUS_GOVS_1914.forEach(gv => {
+              govG.append("path").attr("class", "gov-border").attr("d", geoToSvgPath({ type: "Polygon", coordinates: [gv.r] }));
+              const [gx, gy] = projectPoint(gv.c[0], gv.c[1]);
+              govG.append("text").attr("class", "gov-label").attr("x", gx).attr("y", gy).text(gv.name.split(" (")[0]);
+            });
+          }
+
+          g.append("g").selectAll("text.map-label").data(labels).enter().append("text")
+            .attr("class", "map-label").attr("x", d => d.x).attr("y", d => d.y).attr("font-size", d => d.fs + "px").text(d => d.nameRu);
+        });
+
+        refreshColors();
+        resetCamera(false);
+      }
+
+      /* ================= COLORS, TOOLTIP & SELECTION ================= */
+      function getRegOwner(regId) {
+        if (appMode === "playing" && gameState && gameState.regionOwners[regId]) return gameState.regionOwners[regId];
+        return eraCache[activeEra]?.regionsMap[regId]?.initialOwnerId || regId;
+      }
+
+      function getOwner(owId) {
+        if (appMode === "playing" && gameState && gameState.owners[owId]) return gameState.owners[owId];
+        return eraCache[activeEra]?.owners[owId] || null;
+      }
+
+      function getRelation(owId) {
+        const ref = appMode === "playing" && gameState ? gameState.playerId : selectedId;
+        const ow = getOwner(owId);
+        if (!ow || !ref) return { label: "Нейтралитет", color: "#394659", cls: "text-slate-400" };
+        if (ow.id === ref) return { label: "★ Выбранная держава", color: "#d4af37", cls: "text-amber-300" };
+        if (ow.overlordId === ref) return { label: `🛡️ ${ow.statusLabel}`, color: "#06b6d4", cls: "text-cyan-300" };
+        if (getOwner(ref)?.overlordId === ow.id) return { label: "👑 Метрополия", color: "#0284c7", cls: "text-sky-300" };
+        const sc = SCENARIOS.find(s => s.id === activeEra);
+        const wars = appMode === "playing" && gameState ? gameState.wars : (sc?.wars || []).map(([a, b]) => ({ a, b }));
+        const alls = appMode === "playing" && gameState ? gameState.alliances : (sc?.alliances || []).map(([a, b]) => ({ a, b }));
+        if (wars.some(w => (w.a === ref && w.b === ow.id) || (w.b === ref && w.a === ow.id))) return { label: "⚔️ Война", color: "#dc2626", cls: "text-red-400" };
+        if (alls.some(a => (a.a === ref && a.b === ow.id) || (a.b === ref && a.a === ow.id))) return { label: "🤝 Союзник", color: "#16a34a", cls: "text-emerald-400" };
+        return { label: "• Нейтралитет", color: "#394659", cls: "text-slate-400" };
+      }
+
+      function getFill(regId) {
+        const owId = getRegOwner(regId);
+        const ow = getOwner(owId);
+        if (!ow) return "#394659";
+        if (mapMode === "political") return (ow.overlordId && getOwner(ow.overlordId)) ? tintSubject(getOwner(ow.overlordId).baseColor) : ow.baseColor;
+        if (mapMode === "empire") return ((ow.overlordId && getOwner(ow.overlordId)) || ow).baseColor;
+        if (mapMode === "diplomatic") return getRelation(owId).color;
+        if (mapMode === "ideology") return IDEOLOGY_META[ow.ideology]?.color || "#ca8a04";
+        return ow.baseColor;
+      }
+
+      function refreshColors() {
+        const leg = document.getElementById("legend-box");
+        if (mapMode === "ideology") {
+          leg.classList.remove("hidden");
+          document.getElementById("legend-title").textContent = "Идеологии";
+          document.getElementById("legend-items").innerHTML = Object.values(IDEOLOGY_META)
+            .map(m => `<div class="flex items-center gap-2"><span class="w-3 h-3 rounded-sm" style="background:${m.color}"></span><span>${m.label}</span></div>`).join("");
+        } else leg.classList.add("hidden");
+
+        const changed = (appMode === "playing" && gameState) ? gameState.changed : [];
+        d3.selectAll(".territory").each(function() {
+          const el = d3.select(this);
+          const rId = el.attr("data-reg");
+          const owId = getRegOwner(rId);
+          const fill = getFill(rId);
+          el.attr("data-ow", owId).attr("fill", fill)
+            .classed("selected", owId === selectedId)
+            .classed("changed", changed.includes(rId) || changed.includes(owId));
+          el.style("stroke", el.classed("seamless") ? fill : null);
+        });
+      }
+
+      function showTooltip(ev, regId) {
+        const reg = eraCache[activeEra].regionsMap[regId];
+        const owId = getRegOwner(regId);
+        const ow = getOwner(owId);
+        if (!ow) return;
+        document.getElementById("tt-owner").textContent = ow.nameRu;
+        let sub = (reg && reg.regionNameRu !== ow.nameRu) ? reg.regionNameRu : "";
+        if (activeEra === "1914" && owId === "russian_empire" && showGovs) {
+          const cp = ev.target.closest("g.world-copy");
+          if (cp) {
+            const [mx, my] = d3.pointer(ev, cp);
+            const [lon, lat] = invertPoint(mx, my);
+            const gv = RUS_GOVS_1914.find(g => ptInRing(lon, lat, g.r));
+            if (gv) sub = gv.name;
+          }
+        }
+        const ttR = document.getElementById("tt-region");
+        ttR.textContent = sub; ttR.classList.toggle("hidden", !sub);
+        const ov = ow.overlordId ? getOwner(ow.overlordId) : null;
+        document.getElementById("tt-meta").textContent = (ov ? `${ow.statusLabel} (${ov.nameRu})` : ow.statusLabel) + " • " + (IDEOLOGY_META[ow.ideology]?.label || ow.ideology);
+        const tip = document.getElementById("tooltip");
+        tip.classList.remove("hidden");
+        tip.style.left = Math.min(ev.clientX + 14, window.innerWidth - 240) + "px";
+        tip.style.top = Math.min(ev.clientY + 14, window.innerHeight - 100) + "px";
+      }
+
+      function clearSelection() {
+        selectedId = null;
+        document.getElementById("country-card").classList.add("hidden");
+        document.getElementById("selected-target-bar").classList.add("hidden");
+        refreshColors();
+      }
+
+      function selectTerritory(regId) {
+        const owId = getRegOwner(regId);
+        selectedId = owId;
+        refreshColors();
+        const ow = getOwner(owId);
+        if (!ow) return;
+        if (appMode === "pregame") openCountryCard(ow);
+        else {
+          const bar = document.getElementById("selected-target-bar");
+          bar.classList.remove("hidden");
+          document.getElementById("target-name").textContent = ow.nameRu;
+          document.getElementById("t-ally").onclick = () => insertOrder(`Предложить военный союз и торговлю державе ${ow.nameRu}.`);
+          document.getElementById("t-war").onclick = () => insertOrder(`Выдвинуть ультиматум державе ${ow.nameRu} и мобилизовать войска.`);
+          document.getElementById("t-switch").onclick = () => {
+            gameState.playerId = owId; saveGame(); updateHUD(); toast(`Вы переключились на ${ow.nameRu}`, "ok");
+          };
+        }
+      }
+
+      function openCountryCard(ow) {
+        const fl = FLAVOR[activeEra]?.[ow.id];
+        document.getElementById("cc-flag").textContent = fl?.flag || "🏛️";
+        document.getElementById("cc-name").textContent = ow.nameRu;
+        const ov = ow.overlordId ? getOwner(ow.overlordId) : null;
+        document.getElementById("cc-status").textContent = ov ? `${ow.statusLabel} (${ov.nameRu})` : ow.statusLabel;
+        document.getElementById("cc-ruler").textContent = fl?.ruler || "Правительство";
+        document.getElementById("cc-ideology").textContent = IDEOLOGY_META[ow.ideology]?.label || ow.ideology;
+        document.getElementById("cc-desc").textContent = fl?.desc || `Возглавьте державу ${ow.nameRu} в ${activeEra} году и перепишите историю.`;
+        const subjs = Object.values(eraCache[activeEra].owners).filter(x => x.overlordId === ow.id);
+        const sEl = document.getElementById("cc-subjects");
+        if (subjs.length) {
+          sEl.innerHTML = `<b class="text-slate-300">Колонии (${subjs.length}):</b> ${subjs.slice(0, 6).map(x => x.nameRu).join(", ")}${subjs.length > 6 ? " и др." : ""}`;
+          sEl.classList.remove("hidden");
+        } else sEl.classList.add("hidden");
+        document.getElementById("cc-start-txt").textContent = `Начать игру за ${ow.nameRu}`;
+        document.getElementById("btn-start-country").onclick = () => startCampaign(activeEra, ow.id);
+        document.getElementById("country-card").classList.remove("hidden");
+      }
+
+      /* ================= ERA SWITCH, CAMPAIGN & GEMINI AI ================= */
+      async function switchEra(eraId) {
+        activeEra = eraId; appMode = "pregame"; selectedId = null;
+        document.getElementById("top-pregame").classList.remove("hidden");
+        document.getElementById("top-ingame").classList.add("hidden");
+        document.getElementById("quickpick-box").classList.remove("hidden");
+        document.getElementById("orders-card").classList.add("hidden");
+        document.getElementById("country-card").classList.add("hidden");
+
+        renderEraPills();
+        setLoader(true, "1/4 Загрузка карты 1:50m…", "Подключение к world-atlas CDN");
+        await new Promise(r => setTimeout(r, 20));
+        await loadBaseAtlas();
+
+        setLoader(true, "2/4 Построение границ эпохи…", SCENARIOS.find(s => s.id === eraId).title);
+        await new Promise(r => setTimeout(r, 20));
+        const eraData = buildEra(eraId);
+
+        setLoader(true, "3/4 Отрисовка карты…", "Плоская проекция Миллера (4 копии)");
+        await new Promise(r => setTimeout(r, 20));
+        renderMap(eraData);
+        renderQuickPick(eraData);
+
+        const first = SCENARIOS.find(s => s.id === eraId).quick.find(id => eraData.owners[id]);
+        if (first) { selectedId = first; refreshColors(); openCountryCard(eraData.owners[first]); }
+        setLoader(false);
+      }
+
+      function renderEraPills() {
+        const box = document.getElementById("era-pills");
+        box.innerHTML = "";
+        SCENARIOS.forEach(sc => {
+          const b = document.createElement("button");
+          b.className = sc.id === activeEra
+            ? "px-2.5 py-1 rounded-lg text-xs font-bold bg-[#d4af37] text-[#09121e] shrink-0"
+            : "px-2.5 py-1 rounded-lg text-xs font-semibold bg-[#101c2d] text-slate-300 border border-slate-700 hover:border-[#d4af37] shrink-0";
+          b.textContent = sc.label;
+          b.onclick = () => switchEra(sc.id);
+          box.appendChild(b);
+        });
+      }
+
+      function renderQuickPick(eraData) {
+        const sc = SCENARIOS.find(s => s.id === activeEra);
+        document.getElementById("qp-title").textContent = sc.title;
+        document.getElementById("qp-sub").textContent = sc.sub;
+        const list = document.getElementById("qp-list");
+        list.innerHTML = "";
+        sc.quick.forEach(id => {
+          const ow = eraData.owners[id]; if (!ow) return;
+          const b = document.createElement("button");
+          b.className = "px-2 py-0.5 rounded bg-[#101c2d] hover:bg-[#1a2c44] border border-slate-700 hover:border-[#d4af37] text-[11px] text-slate-200 flex items-center gap-1";
+          b.innerHTML = `<span class="w-2 h-2 rounded-full" style="background:${ow.baseColor}"></span><span>${ow.nameRu}</span>`;
+          b.onclick = () => { selectedId = id; refreshColors(); openCountryCard(ow); };
+          list.appendChild(b);
+        });
+      }
+
+      function startCampaign(eraId, playerId) {
+        const sc = SCENARIOS.find(s => s.id === eraId);
+        const era = eraCache[eraId];
+        const owners = {}, regionOwners = {};
+        Object.values(era.owners).forEach(o => {
+          owners[o.id] = { id: o.id, nameRu: o.nameRu, baseColor: o.baseColor, overlordId: o.overlordId, statusLabel: o.statusLabel, ideology: o.ideology };
+        });
+        era.regions.forEach(r => { regionOwners[r.regionId] = r.initialOwnerId; });
+
+        gameState = {
+          eraId, title: sc.title, playerId, year: sc.year, month: sc.month, turn: 1,
+          stats: eraId === "1990" && playerId === "ussr_1990" ? { stability: 34, economy: 36, military: 88, diplomacy: 68 } : { stability: 70, economy: 65, military: 70, diplomacy: 60 },
+          owners, regionOwners,
+          wars: sc.wars.map(([a, b]) => ({ a, b })),
+          alliances: sc.alliances.map(([a, b]) => ({ a, b })),
+          changed: [],
+          chronicle: [{ turn: 1, date: `${MONTHS[sc.month]} ${sc.year}`, h: sc.introH, b: sc.introT }],
+          templates: ["Провести экономическую реформу", "Заключить союз с соседями", "Мобилизовать армию и укрепить границы"]
+        };
+        appMode = "playing";
+        saveGame();
+        enterPlaying();
+        toast(`Кампания за ${owners[playerId].nameRu} началась!`, "ok");
+      }
+
+      function enterPlaying() {
+        document.getElementById("top-pregame").classList.add("hidden");
+        document.getElementById("top-ingame").classList.remove("hidden");
+        document.getElementById("quickpick-box").classList.add("hidden");
+        document.getElementById("country-card").classList.add("hidden");
+        document.getElementById("orders-card").classList.remove("hidden");
+        updateHUD();
+        refreshColors();
+      }
+
+      function updateHUD() {
+        if (!gameState) return;
+        const p = gameState.owners[gameState.playerId];
+        document.getElementById("hud-flag").textContent = FLAVOR[gameState.eraId]?.[gameState.playerId]?.flag || "🏛️";
+        document.getElementById("hud-name").textContent = p?.nameRu || "—";
+        document.getElementById("hud-date").textContent = `${MONTHS[gameState.month]} ${gameState.year}`;
+        document.getElementById("hud-turn").textContent = `Ход ${gameState.turn}`;
+        document.getElementById("st-stab").textContent = gameState.stats.stability;
+        document.getElementById("st-econ").textContent = gameState.stats.economy;
+        document.getElementById("st-mil").textContent = gameState.stats.military;
+        document.getElementById("st-dip").textContent = gameState.stats.diplomacy;
+
+        const tpl = document.getElementById("order-templates");
+        tpl.innerHTML = "";
+        (gameState.templates || []).slice(0, 3).forEach(t => {
+          const b = document.createElement("button");
+          b.className = "text-[10px] px-2 py-0.5 rounded bg-[#101c2d] hover:bg-[#1a2c44] border border-slate-700 text-slate-300";
+          b.textContent = "💡 " + t;
+          b.onclick = () => insertOrder(t);
+          tpl.appendChild(b);
+        });
+
+        const html = gameState.chronicle.map(c => `
+          <div class="bg-[#09121e] border border-[#d4af37]/30 rounded-lg p-2.5">
+            <div class="text-[10px] text-[#d4af37] flex justify-between"><span>Ход ${c.turn}</span><span>${esc(c.date)}</span></div>
+            <div class="font-serif-title font-bold text-slate-100 mt-0.5">${esc(c.h)}</div>
+            <div class="text-slate-300 mt-1 leading-relaxed">${esc(c.b)}</div>
+          </div>`).join("");
+        document.getElementById("mini-chronicle").innerHTML = html;
+        document.getElementById("chronicle-full").innerHTML = html;
+      }
+
+      function insertOrder(txt) {
+        const ta = document.getElementById("order-input");
+        ta.value = ta.value.trim() ? ta.value.trim() + "\n" + txt : txt;
+        ta.focus();
+      }
+
+      async function execTurn() {
+        if (busy || !gameState) return;
+        const ta = document.getElementById("order-input");
+        const order = ta.value.trim();
+        if (!order) { toast("Введите текстовый приказ!", "err"); return; }
+
+        const step = parseInt(document.getElementById("turn-step").value, 10) || 3;
+        let nm = gameState.month + step, ny = gameState.year;
+        while (nm >= 12) { nm -= 12; ny += 1; }
+        const dateStr = `${MONTHS[nm]} ${ny}`;
+
+        busy = true;
+        document.getElementById("btn-exec-turn").disabled = true;
+        document.getElementById("exec-txt").textContent = "ИИ-ведущий разыгрывает ход…";
+        document.getElementById("exec-spin").classList.remove("hidden");
+
+        const p = gameState.owners[gameState.playerId];
+        const era = eraCache[gameState.eraId];
+        const regs = era.regions.filter(r => gameState.regionOwners[r.regionId] === gameState.playerId).map(r => r.regionId).join(", ");
+
+        const payload = {
+          contents: [{ parts: [{ text: `Эпоха: ${gameState.title}. Дата: ${dateStr}. Игрок: ${p.id} (${p.nameRu}). Регионы: ${regs}. Статы: ${JSON.stringify(gameState.stats)}. ПРИКАЗ: "${order}"` }] }],
+          systemInstruction: { parts: [{ text: "Ты ИИ-ведущий глобальной стратегии Pax Sandbox. Отвечай строго на русском в JSON. Можешь менять границы (territory_changes), дипломатию и статы." }] },
+          generationConfig: {
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: "OBJECT",
+              properties: {
+                headline: { type: "STRING" },
+                chronicle: { type: "STRING" },
+                stat_changes: { type: "OBJECT", properties: { stability: { type: "INTEGER" }, economy: { type: "INTEGER" }, military: { type: "INTEGER" }, diplomacy: { type: "INTEGER" } }, required: ["stability","economy","military","diplomacy"] },
+                territory_changes: { type: "ARRAY", items: { type: "OBJECT", properties: { region_id: { type: "STRING" }, new_owner_id: { type: "STRING" }, new_owner_name: { type: "STRING" } }, required: ["region_id","new_owner_id"] } },
+                suggested_orders: { type: "ARRAY", items: { type: "STRING" } }
+              },
+              required: ["headline","chronicle","stat_changes","territory_changes","suggested_orders"]
+            }
+          }
+        };
+
+        const apiUrl = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=";
+        let resData = null;
+        for (let i = 0, d = 1000; i < 3; i++, d *= 2) {
+          try {
+            const r = await fetch(apiUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+            if (r.ok) {
+              const j = await r.json();
+              const txt = (j?.candidates?.[0]?.content?.parts?.[0]?.text || "").replace(/^```json\s*/i, "").replace(/```$/, "").trim();
+              resData = JSON.parse(txt);
+              break;
+            }
+          } catch (e) {}
+          await new Promise(r => setTimeout(r, d));
+        }
+
+        if (!resData) {
+          resData = {
+            headline: `${p.nameRu}: Исполнение указов (${dateStr})`,
+            chronicle: `Правительство ${p.nameRu} приступило к реализации приказа: «${order}».`,
+            stat_changes: { stability: 2, economy: 2, military: 1, diplomacy: 1 },
+            territory_changes: [],
+            suggested_orders: ["Укрепить экономику", "Провести переговоры", "Усилить армию"]
+          };
+        }
+
+        gameState.year = ny; gameState.month = nm; gameState.turn += 1;
+        ["stability","economy","military","diplomacy"].forEach(k => {
+          gameState.stats[k] = Math.max(0, Math.min(100, gameState.stats[k] + (parseInt(resData.stat_changes?.[k], 10) || 0)));
+        });
+        const ch = [];
+        (resData.territory_changes || []).forEach(tc => {
+          if (gameState.regionOwners[tc.region_id] !== undefined && tc.new_owner_id) {
+            if (!gameState.owners[tc.new_owner_id]) {
+              gameState.owners[tc.new_owner_id] = { id: tc.new_owner_id, nameRu: tc.new_owner_name || tc.new_owner_id, baseColor: hashColor(tc.new_owner_id), overlordId: null, statusLabel: "Суверенная держава", ideology: "authoritarian" };
+            }
+            gameState.regionOwners[tc.region_id] = tc.new_owner_id;
+            ch.push(tc.region_id);
+          }
+        });
+        gameState.changed = ch;
+        gameState.chronicle.unshift({ turn: gameState.turn, date: dateStr, h: resData.headline, b: resData.chronicle });
+        if (resData.suggested_orders?.length) gameState.templates = resData.suggested_orders;
+
+        ta.value = "";
+        saveGame(); updateHUD(); refreshColors();
+        busy = false;
+        document.getElementById("btn-exec-turn").disabled = false;
+        document.getElementById("exec-txt").textContent = "⚔️ Исполнить ход (Ctrl+Enter)";
+        document.getElementById("exec-spin").classList.add("hidden");
+      }
+
+      function saveGame() { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(gameState)); } catch (e) {} }
+      function esc(s) { return String(s || "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
+      function toast(msg, type) {
+        const box = document.getElementById("toasts");
+        const el = document.createElement("div");
+        el.className = `glass px-3 py-1.5 rounded-lg text-xs font-medium border ${type === "ok" ? "border-emerald-500 text-emerald-300" : type === "err" ? "border-red-500 text-red-300" : "border-[#d4af37] text-[#f0d78c]"}`;
+        el.textContent = msg;
+        box.appendChild(el);
+        setTimeout(() => el.remove(), 3000);
+      }
+
+      /* ================= BOOT ================= */
+      window.onload = async () => {
+        initCamera();
+        const saved = localStorage.getItem(STORAGE_KEY);
+        if (saved) {
+          const btn = document.getElementById("btn-continue");
+          btn.classList.remove("hidden");
+          btn.onclick = async () => {
+            try {
+              const p = JSON.parse(saved);
+              activeEra = p.eraId || "1914";
+              renderEraPills();
+              setLoader(true, "Загрузка сохранения…");
+              await loadBaseAtlas();
+              const eraData = buildEra(activeEra);
+              gameState = p; appMode = "playing";
+              renderMap(eraData); enterPlaying();
+              setLoader(false);
+            } catch (e) { setLoader(false); toast("Ошибка загрузки сохранения", "err"); }
+          };
+        }
+
+        document.getElementById("cc-close").onclick = clearSelection;
+        document.getElementById("btn-new-reset").onclick = () => switchEra(activeEra);
+        document.getElementById("btn-reset-game").onclick = () => switchEra(activeEra);
+        document.getElementById("btn-toggle-qp").onclick = () => {
+          const h = document.getElementById("qp-body").classList.toggle("hidden");
+          document.getElementById("btn-toggle-qp").textContent = h ? "▼" : "▲";
+        };
+        document.getElementById("btn-exec-turn").onclick = execTurn;
+        document.getElementById("order-input").addEventListener("keydown", e => {
+          if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); execTurn(); }
+        });
+        document.getElementById("btn-chronicle").onclick = () => document.getElementById("chronicle-modal").classList.remove("hidden");
+        document.getElementById("btn-close-chron").onclick = () => document.getElementById("chronicle-modal").classList.add("hidden");
+
+        document.querySelectorAll(".mode-btn").forEach(b => {
+          b.onclick = () => {
+            mapMode = b.dataset.mode;
+            document.querySelectorAll(".mode-btn").forEach(x => x.className = "mode-btn px-2.5 py-1 rounded-lg text-[11px] font-medium text-slate-300 hover:text-white");
+            b.className = "mode-btn px-2.5 py-1 rounded-lg text-[11px] font-bold bg-[#d4af37] text-[#09121e]";
+            refreshColors();
+          };
+        });
+
+        document.getElementById("btn-govs").onclick = () => {
+          showGovs = !showGovs;
+          const b = document.getElementById("btn-govs");
+          b.className = showGovs
+            ? "px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-950/75 border border-[#d4af37]/60 text-[#f0d78c]"
+            : "px-2.5 py-1 rounded-lg text-[11px] font-medium text-slate-400 hover:text-white";
+          d3.selectAll(".gov-layer").style("display", showGovs ? null : "none");
+          applyCamera(curT);
+        };
+
+        window.addEventListener("resize", () => applyCamera(curT));
+        await switchEra("1914");
+      };
+    })();
+  </script>
+</body>
+</html>
