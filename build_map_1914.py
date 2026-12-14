@@ -14,8 +14,9 @@ import unicodedata
 import urllib.request
 from collections import defaultdict
 
+import shapely
 from shapely.geometry import Polygon, MultiPolygon, box, shape, mapping
-from shapely.ops import transform, unary_union
+from shapely.ops import transform
 from shapely.validation import make_valid
 
 ADMIN1_URLS = [
@@ -54,21 +55,6 @@ def download_json(urls, label):
     raise RuntimeError(f"Не удалось скачать {label}: {last_err}")
 
 
-def clean_geom(g):
-    if g is None or g.is_empty:
-        return None
-    if not g.is_valid:
-        g = make_valid(g)
-    if g.is_empty:
-        return None
-    if isinstance(g, (Polygon, MultiPolygon)):
-        return g
-    polys = [p for p in getattr(g, "geoms", []) if isinstance(p, (Polygon, MultiPolygon)) and not p.is_empty]
-    if not polys:
-        return None
-    return unary_union(polys)
-
-
 def iter_polys(g):
     if g is None or g.is_empty:
         return
@@ -82,6 +68,104 @@ def iter_polys(g):
     elif hasattr(g, "geoms"):
         for sub in g.geoms:
             yield from iter_polys(sub)
+
+
+def pack_polys(polys):
+    flat = []
+    for item in polys:
+        for p in iter_polys(item):
+            if p.is_valid and not p.is_empty and p.area > 0:
+                flat.append(p)
+    if not flat:
+        return None
+    return flat[0] if len(flat) == 1 else MultiPolygon(flat)
+
+
+def clean_geom(g):
+    if g is None or g.is_empty:
+        return None
+    try:
+        if not g.is_valid:
+            g = make_valid(g)
+    except Exception:
+        try:
+            g = g.buffer(0)
+        except Exception:
+            return None
+    if g is None or g.is_empty:
+        return None
+    if isinstance(g, Polygon):
+        return g if g.area > 0 else None
+    if isinstance(g, MultiPolygon):
+        return pack_polys([g])
+    return pack_polys(list(iter_polys(g)))
+
+
+def safe_union(geoms):
+    valid = []
+    for g in geoms:
+        cg = clean_geom(g)
+        if cg is not None:
+            valid.append(cg)
+    if not valid:
+        return None
+    if len(valid) == 1:
+        return valid[0]
+    for gs in (0.0001, 0.001, 0.005):
+        try:
+            res = shapely.union_all(valid, grid_size=gs)
+            cg = clean_geom(res)
+            if cg is not None:
+                return cg
+        except Exception:
+            pass
+    try:
+        fixed = [clean_geom(g.buffer(0)) for g in valid]
+        fixed = [g for g in fixed if g is not None]
+        res = shapely.union_all(fixed, grid_size=0.002)
+        cg = clean_geom(res)
+        if cg is not None:
+            return cg
+    except Exception:
+        pass
+    # Последний резерв: объединяем полигоны без краша
+    return pack_polys(valid)
+
+
+def safe_intersection(a, b):
+    a = clean_geom(a)
+    b = clean_geom(b)
+    if a is None or b is None:
+        return None
+    for gs in (0.0001, 0.001, None):
+        try:
+            res = shapely.intersection(a, b, grid_size=gs) if gs else a.intersection(b)
+            return clean_geom(res)
+        except Exception:
+            pass
+    try:
+        return clean_geom(shapely.intersection(a.buffer(0), b.buffer(0), grid_size=0.002))
+    except Exception:
+        return None
+
+
+def safe_difference(a, b):
+    a = clean_geom(a)
+    b = clean_geom(b)
+    if a is None:
+        return None
+    if b is None:
+        return a
+    for gs in (0.0001, 0.001, None):
+        try:
+            res = shapely.difference(a, b, grid_size=gs) if gs else a.difference(b)
+            return clean_geom(res)
+        except Exception:
+            pass
+    try:
+        return clean_geom(shapely.difference(a.buffer(0), b.buffer(0), grid_size=0.002))
+    except Exception:
+        return a
 
 
 def shift_lon(g, delta):
@@ -102,7 +186,7 @@ def fix_antimeridian(g, adm0):
             out.append(shift_lon(p, -360.0))
         else:
             out.append(p)
-    return unary_union(out)
+    return safe_union(out)
 
 
 def fill_tiny_holes(g, max_hole_area=0.015):
@@ -110,7 +194,7 @@ def fill_tiny_holes(g, max_hole_area=0.015):
     for p in iter_polys(g):
         kept_holes = [ring for ring in p.interiors if Polygon(ring).area > max_hole_area]
         polys.append(Polygon(p.exterior, kept_holes))
-    return unary_union(polys) if polys else g
+    return pack_polys(polys) if polys else g
 
 
 def drop_slivers(g, min_area=0.0025):
@@ -120,24 +204,27 @@ def drop_slivers(g, min_area=0.0025):
     kept = [p for p in polys if p.area >= min_area]
     if not kept:
         kept = [max(polys, key=lambda p: p.area)]
-    return unary_union(kept)
+    return pack_polys(kept)
 
 
-def clamp_lat(g, lo=-75.0, hi=82.0):
-    return transform(lambda x, y, z=None: (x, max(lo, min(hi, y))), g)
+LAT_CLIP_BOX = box(-360.0, -75.0, 360.0, 82.0)
+
+
+def clip_lat(g):
+    return safe_intersection(g, LAT_CLIP_BOX) or g
 
 
 def geom_to_rings(g, decimals=3):
     """Компактный формат: список полигонов, где каждый полигон — список колец [[x,y], ...]."""
     out = []
     for p in iter_polys(g):
-        ext = [[round(x, decimals), round(y, decimals)] for x, y in p.exterior.coords]
+        ext = [[round(x, decimals), round(max(-75.0, min(82.0, y)), decimals)] for x, y in p.exterior.coords]
         if len(ext) < 4:
             continue
         rings = [ext]
         for interior in p.interiors:
             if Polygon(interior).area >= 0.004:
-                ir = [[round(x, decimals), round(y, decimals)] for x, y in interior.coords]
+                ir = [[round(x, decimals), round(max(-75.0, min(82.0, y)), decimals)] for x, y in interior.coords]
                 if len(ir) >= 4:
                     rings.append(ir)
         out.append(rings)
@@ -568,8 +655,8 @@ def route_feature_1914(geom, adm0, iso, name_n, region_n):
             return [("tuva", None, geom)]
         if iso == "RU-SAK" or "sakhalin" in name_n:
             res = []
-            jp_part = clean_geom(geom.intersection(unary_union([MASK_SOUTH_SAKH, MASK_KURILS])))
-            ru_part = clean_geom(geom.difference(unary_union([MASK_SOUTH_SAKH, MASK_KURILS])))
+            jp_part = safe_intersection(geom, safe_union([MASK_SOUTH_SAKH, MASK_KURILS]))
+            ru_part = safe_difference(geom, safe_union([MASK_SOUTH_SAKH, MASK_KURILS]))
             if jp_part:
                 res.append(("japan", None, jp_part))
             if ru_part:
@@ -582,13 +669,13 @@ def route_feature_1914(geom, adm0, iso, name_n, region_n):
         is_sl = (iso == "PL-SL") or (("slask" in name_n or "siles" in name_n) and "dolno" not in name_n and "lower" not in name_n)
         if is_sl:
             res = []
-            ah_part = clean_geom(geom.intersection(box(17.5, 49.0, 20.5, 49.88)))
-            rem = clean_geom(geom.difference(box(17.5, 49.0, 20.5, 49.88)))
+            ah_part = safe_intersection(geom, box(17.5, 49.0, 20.5, 49.88))
+            rem = safe_difference(geom, box(17.5, 49.0, 20.5, 49.88))
             if ah_part:
                 res.append(("austria_hungary", None, ah_part))
             if rem:
-                ger_part = clean_geom(rem.intersection(box(17.5, 49.88, 19.05, 51.5)))
-                ru_part = clean_geom(rem.difference(box(17.5, 49.88, 19.05, 51.5)))
+                ger_part = safe_intersection(rem, box(17.5, 49.88, 19.05, 51.5))
+                ru_part = safe_difference(rem, box(17.5, 49.88, 19.05, 51.5))
                 if ger_part:
                     res.append(("german_empire", None, ger_part))
                 if ru_part:
@@ -609,8 +696,8 @@ def route_feature_1914(geom, adm0, iso, name_n, region_n):
     # 3. ЛИТВА (Мемель -> Германия, остальная Литва -> Россия)
     if adm0 == "LTU":
         res = []
-        mem = clean_geom(geom.intersection(MASK_MEMEL))
-        ru = clean_geom(geom.difference(MASK_MEMEL))
+        mem = safe_intersection(geom, MASK_MEMEL)
+        ru = safe_difference(geom, MASK_MEMEL)
         if mem:
             res.append(("german_empire", None, mem))
         if ru:
@@ -661,8 +748,8 @@ def route_feature_1914(geom, adm0, iso, name_n, region_n):
     # 10. ДАНИЯ (Северный Шлезвиг -> Германия; остальная Дания и Фюн -> Дания)
     if adm0 == "DNK":
         res = []
-        ger = clean_geom(geom.intersection(MASK_NORTH_SCHLESWIG))
-        dnk = clean_geom(geom.difference(MASK_NORTH_SCHLESWIG))
+        ger = safe_intersection(geom, MASK_NORTH_SCHLESWIG)
+        dnk = safe_difference(geom, MASK_NORTH_SCHLESWIG)
         if ger:
             res.append(("german_empire", None, ger))
         if dnk:
@@ -672,13 +759,13 @@ def route_feature_1914(geom, adm0, iso, name_n, region_n):
     # 11. ГРЕЦИЯ (Западная Фракия -> Болгария; Додеканес -> Италия; остальное -> Греция)
     if adm0 == "GRC":
         res = []
-        bg = clean_geom(geom.intersection(MASK_WEST_THRACE))
-        rem = clean_geom(geom.difference(MASK_WEST_THRACE))
+        bg = safe_intersection(geom, MASK_WEST_THRACE)
+        rem = safe_difference(geom, MASK_WEST_THRACE)
         if bg:
             res.append(("bulgaria", None, bg))
         if rem:
-            it = clean_geom(rem.intersection(MASK_DODECANESE))
-            gr = clean_geom(rem.difference(MASK_DODECANESE))
+            it = safe_intersection(rem, MASK_DODECANESE)
+            gr = safe_difference(rem, MASK_DODECANESE)
             if it:
                 res.append(("italy", None, it))
             if gr:
@@ -718,8 +805,8 @@ def route_feature_1914(geom, adm0, iso, name_n, region_n):
     # 16. ПАПУА — НОВАЯ ГВИНЕЯ (Германская Новая Гвинея / Территория Папуа)
     if adm0 == "PNG":
         res = []
-        ger = clean_geom(geom.intersection(MASK_GERMAN_NG))
-        ukp = clean_geom(geom.difference(MASK_GERMAN_NG))
+        ger = safe_intersection(geom, MASK_GERMAN_NG)
+        ukp = safe_difference(geom, MASK_GERMAN_NG)
         if ger:
             res.append(("german_new_guinea", None, ger))
         if ukp:
@@ -730,13 +817,13 @@ def route_feature_1914(geom, adm0, iso, name_n, region_n):
     if adm0 == "MAR":
         res = []
         sah_box = box(-20.0, 20.0, -7.0, 27.67)
-        sah = clean_geom(geom.intersection(sah_box))
-        rem = clean_geom(geom.difference(sah_box))
+        sah = safe_intersection(geom, sah_box)
+        rem = safe_difference(geom, sah_box)
         if sah:
             res.append(("spanish_sahara", None, sah))
         if rem:
-            sm = clean_geom(rem.intersection(MASK_SPANISH_MOROCCO))
-            fm = clean_geom(rem.difference(MASK_SPANISH_MOROCCO))
+            sm = safe_intersection(rem, MASK_SPANISH_MOROCCO)
+            fm = safe_difference(rem, MASK_SPANISH_MOROCCO)
             if sm:
                 res.append(("spanish_morocco", None, sm))
             if fm:
@@ -818,10 +905,10 @@ def build_1914_from_collections(adm1_fc, adm0_fc, out_path="www/map-1914.json"):
         if not meta:
             continue
         name_ru, overlord, status, color, ideology = meta
-        merged = clean_geom(unary_union(g_list))
+        merged = clean_geom(safe_union(g_list))
         if merged is None:
             continue
-        merged = clamp_lat(merged)
+        merged = clip_lat(merged)
         merged = fill_tiny_holes(merged, 0.015)
         merged = drop_slivers(merged, 0.0025)
         # Упрощаем с сохранением топологии — быстро, гладко и без чёрных дыр
@@ -855,10 +942,10 @@ def build_1914_from_collections(adm1_fc, adm0_fc, out_path="www/map-1914.json"):
 
     govs_out = []
     for gov_id, g_list in sorted(gov_geoms.items()):
-        merged = clean_geom(unary_union(g_list))
+        merged = clean_geom(safe_union(g_list))
         if merged is None:
             continue
-        merged = clamp_lat(merged)
+        merged = clip_lat(merged)
         merged = fill_tiny_holes(merged, 0.02)
         merged = drop_slivers(merged, 0.01)
         merged = clean_geom(merged.simplify(0.035, preserve_topology=True))
