@@ -16,6 +16,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Build accurate offline 1914 map
+        run: |
+          pip install --quiet shapely
+          mkdir -p www
+          python build_map_1914.py www/map-1914.json
+          cp index.html www/index.html
+
       - name: Setup Node.js 20
         uses: actions/setup-node@v4
         with:
@@ -27,17 +39,8 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Prepare web files and Capacitor config
+      - name: Prepare Capacitor config
         run: |
-          mkdir -p www
-          if [ -f "index.html" ]; then
-            cp index.html www/index.html
-          fi
-          if [ ! -f "www/index.html" ]; then
-            echo "Файл index.html не найден в корне репозитория!"
-            exit 1
-          fi
-
           cat << 'EOF' > package.json
           {
             "name": "pax-sandbox",
@@ -67,11 +70,9 @@ jobs:
           }
           EOF
 
-      - name: Install Capacitor
-        run: npm install
-
-      - name: Build Android APK
+      - name: Install Capacitor & Build APK
         run: |
+          npm install
           npx cap add android
           npx cap sync android
           cd android
@@ -96,5 +97,5 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" PaxSandbox.apk --clobber
           else
-            gh release create "$TAG" PaxSandbox.apk --title "Pax Sandbox APK" --notes "Скачайте PaxSandbox.apk и установите на Android."
+            gh release create "$TAG" PaxSandbox.apk --title "Pax Sandbox APK" --notes "Офлайн-сборка 1914 года (Natural Earth 10m + Canvas 2D)."
           fi
